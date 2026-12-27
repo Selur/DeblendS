@@ -61,7 +61,8 @@ Cadence cadence(double source, double target, bool resolve) {
 
 int Decimation::source(int n) const {
   if (frames == inputFrames && factor == 1.0) return n;
-  return static_cast<int>(std::min<int64_t>(roundEven(n / factor), inputFrames - 1));
+  // down, like ChangeFPS of AviSynth: the cadence only works out a position for these frames
+  return static_cast<int>(std::min<int64_t>(static_cast<int64_t>(n) * denm / numr, inputFrames - 1));
 }
 
 Decimation decimation(const Cadence& c, int64_t fpsNum, int64_t fpsDen, int frames) {
@@ -71,6 +72,8 @@ Decimation decimation(const Cadence& c, int64_t fpsNum, int64_t fpsDen, int fram
   d.fpsNum = fpsNum;
   d.fpsDen = fpsDen;
   if (!c.decimates()) return d;
+  d.numr = c.numr;
+  d.denm = c.denm;
   d.fpsNum = fpsNum * c.numr;
   d.fpsDen = fpsDen * c.denm;
   const int64_t g = std::gcd(d.fpsNum, d.fpsDen);

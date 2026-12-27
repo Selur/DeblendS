@@ -36,7 +36,7 @@ def rate_of(clip):
 def both(script, clip, omode=6, mode=2, thresh=16, bsize=32, denoise=False, interp=None, rate=None):
     num, den = rate or rate_of(clip)
     if interp is not None:
-        script._build_of_clip = lambda *a, **k: core.std.Interleave([interp, interp])
+        script.FramesBetween = lambda *a, **k: interp
     old = script.deblendS(clip, true_fps=num / den, omode=omode, mode=mode, thresh=thresh, bsize=bsize,
                           denoise='RemoveGrain' if denoise else None, optical_flow=interp is not None)
     extra = {'interp': interp} if interp is not None else {}

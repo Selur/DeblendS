@@ -200,7 +200,7 @@ def test_cadence(lib, script):
                     wrong.append(f'{fps} -> {target} omode {omode}: {g} instead of {[frfac, numr, denm, out.num_frames]}')
                     continue
                 factor = (out.fps_num / out.fps_den) * (fps[1] / fps[0]) if numr != denm else 1.0
-                if sources[:out.num_frames].tolist() != [min(round(n / factor), 996) for n in range(out.num_frames)]:
+                if sources[:out.num_frames].tolist() != [min(n * denm // numr, 996) for n in range(out.num_frames)]:
                     wrong.append(f'{fps} -> {target}: kept frames')
     report('cadence and decimation', len(wrong), total, '; '.join(wrong[:3]))
 

@@ -6,8 +6,9 @@ documentation is `README.md`.
 
 ## Core (`src/core`, host independent)
 
-- `cadence.*`: ratio `numr`/`denm` of the cadence detection, default target rate, decimation (kept frames as `ChangeFPS`:
-  half to even; everything else rounds half away from zero).
+- `cadence.*`: ratio `numr`/`denm` of the cadence detection, default target rate, decimation (kept frames rounded
+  down like `ChangeFPS` in AviSynth, the positions of the cadence are only worked out for these; output length half to even;
+  everything else rounds half away from zero).
 - `decision.*`: `Decider` is the state machine of srestore 2.7e. `push()` takes in the statistics, `step()` decides from a
   `Position` (`offs`, `lpos`, `ldet`), the only thing that is carried on apart from the last 8 frames. `Timeline` gives the
   decisions in any order, always those of a run from frame 0, and says which statistics it needs. `resolve(n)` also needs
@@ -70,4 +71,4 @@ documentation is `README.md`.
   identical. cranexpr 0.14 does not limit its results to the peak of 9 to 14 bit, the test does it.
 - `test/test_plugin.py`: plugin against the script on real clips, access order, threads, statistics file, errors. Float
   input with `denoise` is left out: the last digit differs and can tip the conversion of the detection clip to 8 bit.
-- Recorded results: `J:\tmp\claude\deblends\reference`.
+- Recorded results: `J:\tmp\claude\deblends\reference_floor` (`reference` holds those with the old rounding).

@@ -28,6 +28,8 @@ struct Decimation {
   int64_t fpsNum = 0;
   int64_t fpsDen = 1;
   int frames = 0;
+  int64_t numr = 1;
+  int64_t denm = 1;
   double factor = 1.0;
   int inputFrames = 0;
   // Input frame shown as output frame n.
