@@ -37,6 +37,11 @@ documentation is `README.md`.
 ## Build and tests
 
 - `build.bat`: MSVC, `build\DeblendS.dll` and `build\core_test.dll`. Always `/fp:precise`, elsewhere `-ffp-contract=off`.
+- Meson for all systems; `pyproject.toml` builds the wheel. `.github/workflows/build.yml` builds and tests Windows x64,
+  Linux x86_64 and macOS arm64 and publishes a release for `v*` tags. The version is in `meson.build` and
+  `src/version.hpp`; never raise it or tag on your own initiative.
+- `test/test_deblends.py`: self-contained, for CI: decisions and pictures of a generated clip against
+  `test/expected.json`, the same on every system. Record again (`--record`) only after the other tests have passed.
 - `test/reference.py`: records or checks the results of the script on real clips and a synthetic one.
 - `test/test_core.py`: core against those records and against the script and the VapourSynth filters; everything must be
   identical. cranexpr 0.14 does not limit its results to the peak of 9 to 14 bit, the test does it.

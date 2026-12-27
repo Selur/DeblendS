@@ -37,7 +37,13 @@ shown frame is a blend), `DeblendUsePP` (rebuilt), `DeblendThr`.
 
 ## Building
 
-Windows with Visual Studio: `build.bat` creates `build\DeblendS.dll`.
+```
+meson setup build
+ninja -C build
+```
+
+On Windows with Visual Studio add `--vsenv -Db_vscrt=mt` to the first line, or run `build.bat`. `pip install .` installs
+the plugin into the plugin folder of the VapourSynth Python package.
 
 ## Credits and license
 
