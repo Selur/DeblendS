@@ -38,6 +38,7 @@ def load(path):
     lib.t_merge.argtypes = [c_void] * 3 + [ctypes.c_ssize_t, c_int, c_int, c_int]
     lib.t_denoise.argtypes = [c_void] * 2 + [ctypes.c_ssize_t, c_int, c_int, c_int]
     lib.t_rebuild.argtypes = [c_int] * 6 + [c_void, c_void]
+    lib.t_kernels.restype = ctypes.c_char_p
     return lib
 
 
@@ -240,6 +241,7 @@ def main():
     parser.add_argument('--scripts', required=True, help='folder of deblendS.py and its modules')
     parser.add_argument('--plugins', nargs='*', default=[])
     parser.add_argument('--reference', help='folder written by reference.py')
+    parser.add_argument('--opt', type=int, help='only this instruction set')
     parser.add_argument('--only', nargs='*', default=['reference', 'decisions', 'cadence', 'pictures', 'small'])
     args = parser.parse_args()
     for plugin in args.plugins:
@@ -249,9 +251,18 @@ def main():
     lib = load(args.lib)
     if 'reference' in args.only and args.reference:
         test_reference(lib, deblendS, args.reference)
-    for name, test in (('decisions', test_decisions), ('cadence', test_cadence), ('pictures', test_pictures), ('small', test_small)):
+    for name, test in (('decisions', test_decisions), ('cadence', test_cadence)):
         if name in args.only:
             test(lib, deblendS)
+    for opt in (range(6) if args.opt is None else [args.opt]) if {'pictures', 'small'} & set(args.only) else []:
+        level = lib.t_kernels(opt)
+        if level is None:
+            print(f'--   opt {opt} not available')
+            continue
+        print(f'--   {level.decode()}')
+        for name, test in (('pictures', test_pictures), ('small', test_small)):
+            if name in args.only:
+                test(lib, deblendS)
     return 1 if failures else 0
 
 

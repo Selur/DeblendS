@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <memory>
 #include <type_traits>
 #include <vector>
 
@@ -21,189 +23,68 @@ T* row(PlaneOut p, int y) {
   return reinterpret_cast<T*>(static_cast<uint8_t*>(p.data) + y * p.stride);
 }
 
-// Plane without padding.
+// Plane without padding and with undefined content.
 template <typename T>
-struct Buffer {
+class Buffer {
+ public:
+  Buffer(int w, int h) : width(w), height(h), data_(new T[static_cast<size_t>(w) * static_cast<size_t>(h)]) {}
+  T* line(int y) { return data_.get() + static_cast<size_t>(y) * static_cast<size_t>(width); }
+  const T* line(int y) const { return data_.get() + static_cast<size_t>(y) * static_cast<size_t>(width); }
+  PlaneIn in() const { return {data_.get(), static_cast<ptrdiff_t>(width * sizeof(T))}; }
+  PlaneOut out() { return {data_.get(), static_cast<ptrdiff_t>(width * sizeof(T))}; }
+
   int width;
   int height;
-  std::vector<T> data;
-  Buffer(int w, int h) : width(w), height(h), data(static_cast<size_t>(w) * static_cast<size_t>(h)) {}
-  T* line(int y) { return data.data() + static_cast<size_t>(y) * static_cast<size_t>(width); }
-  const T* line(int y) const { return data.data() + static_cast<size_t>(y) * static_cast<size_t>(width); }
-  PlaneIn in() const { return {data.data(), static_cast<ptrdiff_t>(width * sizeof(T))}; }
+
+ private:
+  std::unique_ptr<T[]> data_;
 };
 
-// v / 2^shift, ties to even; v >= 0.
-inline int32_t shiftEven(int32_t v, int shift) {
-  const int32_t half = 1 << (shift - 1);
-  const int32_t odd = (v >> shift) & 1;
-  return (v + half - 1 + odd) >> shift;
-}
-
-// Ties to even for 0 <= v < 2^22, in a form compilers vectorize; needs strict floating point.
-inline int32_t nearestEven(float v) {
-  constexpr float kShift = 8388608.0F;
-  return static_cast<int32_t>((v + kShift) - kShift);
-}
-
-// by value: references as of std::min keep MSVC from vectorizing
-template <typename V>
-inline V low(V a, V b) {
-  return a < b ? a : b;
-}
-template <typename V>
-inline V high(V a, V b) {
-  return a > b ? a : b;
-}
-inline int32_t limit(int32_t v, int32_t peak) { return low(high(v, 0), peak); }
-
-// 3x3 sums of a row with its neighbours a and c, edges repeated, divided by 8 (all neighbours) or 16 (1 2 1), ties to even.
-template <typename T, bool kGauss>
-void convolveRow(const T* a, const T* b, const T* c, T* __restrict o, int32_t* __restrict columns, int32_t* __restrict middle, int width) {
-  // columns: one entry more on both sides
-  int32_t* k = columns + 1;
-  if constexpr (kGauss) {
-    for (int x = 0; x < width; ++x) k[x] = a[x] + 2 * b[x] + c[x];
-  } else {
-    for (int x = 0; x < width; ++x) k[x] = a[x] + b[x] + c[x];
-    for (int x = 0; x < width; ++x) middle[x] = b[x];
-  }
-  k[-1] = k[0];
-  k[width] = k[width - 1];
-  if constexpr (kGauss) {
-    for (int x = 0; x < width; ++x) o[x] = static_cast<T>(shiftEven(k[x - 1] + 2 * k[x] + k[x + 1], 4));
-  } else {
-    for (int x = 0; x < width; ++x) o[x] = static_cast<T>(shiftEven(k[x - 1] + k[x] + k[x + 1] - middle[x], 3));
-  }
-}
-
-template <typename T, bool kGauss>
-void convolve(PlaneIn in, PlaneOut out, int width, int height) {
-  std::vector<int32_t> columns(static_cast<size_t>(width) + 2), middle(static_cast<size_t>(width));
+template <typename T>
+void gauss(PlaneIn in, PlaneOut out, int width, int height, const RowKernels<T>& k) {
+  std::vector<int32_t> columns(static_cast<size_t>(width) + 2);
   for (int y = 0; y < height; ++y) {
-    convolveRow<T, kGauss>(row<T>(in, std::max(y - 1, 0)), row<T>(in, y), row<T>(in, std::min(y + 1, height - 1)), row<T>(out, y),
-                           columns.data(), middle.data(), width);
+    k.gauss(row<T>(in, std::max(y - 1, 0)), row<T>(in, y), row<T>(in, std::min(y + 1, height - 1)), row<T>(out, y), columns.data(), width);
   }
 }
 
+// Maximum of the 3x3 neighbourhood in the difference a - b.
 template <typename T>
-void maximum(const Buffer<T>& in, Buffer<T>& out) {
-  const int w = in.width;
-  std::vector<T> columns(static_cast<size_t>(w) + 2);
-  T* __restrict k = columns.data() + 1;
-  for (int y = 0; y < in.height; ++y) {
-    const T* a = in.line(std::max(y - 1, 0));
-    const T* b = in.line(y);
-    const T* c = in.line(std::min(y + 1, in.height - 1));
-    for (int x = 0; x < w; ++x) k[x] = high(high(a[x], b[x]), c[x]);
-    k[-1] = k[0];
-    k[w] = k[w - 1];
-    T* __restrict o = out.line(y);
-    for (int x = 0; x < w; ++x) o[x] = high(high(k[x - 1], k[x]), k[x + 1]);
-  }
-}
-
-// 2 * a - b
-template <typename T>
-void extrapolate(PlaneIn a, PlaneIn b, Buffer<T>& out, int32_t peak) {
-  const int w = out.width;  // a member would be read again after every write
-  for (int y = 0; y < out.height; ++y) {
-    const T* pa = row<T>(a, y);
-    const T* pb = row<T>(b, y);
-    T* __restrict o = out.line(y);
-    for (int x = 0; x < w; ++x) o[x] = static_cast<T>(limit(2 * pa[x] - pb[x], peak));
-  }
-}
-
-// a - b around the middle of the range
-template <typename T>
-void difference(PlaneIn a, PlaneIn b, Buffer<T>& out, int32_t half, int32_t peak) {
-  const int w = out.width;  // a member would be read again after every write
-  for (int y = 0; y < out.height; ++y) {
-    const T* pa = row<T>(a, y);
-    const T* pb = row<T>(b, y);
-    T* __restrict o = out.line(y);
-    for (int x = 0; x < w; ++x) o[x] = static_cast<T>(limit(pa[x] - pb[x] + half, peak));
+void spreadDifference(PlaneIn a, PlaneIn b, Buffer<T>& raw, Buffer<T>& out, int32_t half, int32_t peak, const RowKernels<T>& k) {
+  const int width = out.width, height = out.height;
+  std::vector<T> columns(static_cast<size_t>(width) + 2);
+  for (int y = 0; y < height; ++y) k.difference(row<T>(a, y), row<T>(b, y), raw.line(y), half, peak, width);
+  for (int y = 0; y < height; ++y) {
+    k.maximum(raw.line(std::max(y - 1, 0)), raw.line(y), raw.line(std::min(y + 1, height - 1)), out.line(y), columns.data(), width);
   }
 }
 
 // Share of the first candidate's detail in the detail of both; 0 where both are flat. Detail: squared difference between a
 // pixel and the mean of its neighbours.
 template <typename T>
-void blendMask(const Buffer<T>& first, const Buffer<T>& second, Buffer<T>& out, int32_t half, int32_t peak) {
+void blendMask(const Buffer<T>& first, const Buffer<T>& second, Buffer<T>& out, int32_t half, int32_t peak, const RowKernels<T>& k) {
   const int width = out.width, height = out.height;
   const auto w = static_cast<size_t>(width);
-  std::vector<int32_t> columns(w + 2), middle(w);
+  std::vector<int32_t> columns(w + 2);
   std::vector<T> smooth(w);
   std::vector<float> squares[2] = {std::vector<float>(w), std::vector<float>(w)};
-  const auto scale = static_cast<float>(peak);
   for (int y = 0; y < height; ++y) {
     for (int i = 0; i < 2; ++i) {
       const Buffer<T>& in = i ? second : first;
-      const T* p = in.line(y);
-      convolveRow<T, false>(in.line(std::max(y - 1, 0)), p, in.line(std::min(y + 1, height - 1)), smooth.data(), columns.data(), middle.data(), width);
-      const T* m = smooth.data();
-      float* __restrict o = squares[i].data();
-      for (int x = 0; x < width; ++x) {
-        const auto d = static_cast<float>(limit(m[x] - p[x] + half, peak) - half);
-        o[x] = d * d;
-      }
+      k.box(in.line(std::max(y - 1, 0)), in.line(y), in.line(std::min(y + 1, height - 1)), smooth.data(), columns.data(), width);
+      k.squares(smooth.data(), in.line(y), squares[i].data(), half, peak, width);
     }
-    const float* a = squares[0].data();
-    const float* b = squares[1].data();
-    T* __restrict o = out.line(y);
-    // squares are whole numbers: with an empty sum the numerator is 0 as well
-    for (int x = 0; x < width; ++x) o[x] = static_cast<T>(nearestEven(a[x] / high(a[x] + b[x], 1.0F) * scale));
+    k.share(squares[0].data(), squares[1].data(), out.line(y), peak, width);
   }
 }
 
-// Compares the differences before (a) and after (b) the frame.
-template <typename T>
-void differenceMask(const Buffer<T>& a, const Buffer<T>& b, Buffer<T>& out, int bits, int32_t peak) {
-  const int w = out.width;  // a member would be read again after every write
-  const int32_t small = 4 << (bits - 8);
-  const auto gain = static_cast<float>(200 << (bits - 8));
-  const auto offset = static_cast<float>(28 << (bits - 8));
-  const auto top = static_cast<float>(peak);
-  for (int y = 0; y < out.height; ++y) {
-    const T* pa = a.line(y);
-    const T* pb = b.line(y);
-    T* __restrict o = out.line(y);
-    for (int x = 0; x < w; ++x) {
-      const int32_t p = pa[x], q = pb[x];
-      const float v = static_cast<float>(p) / static_cast<float>(high(p + q, 1)) * gain + offset;
-      int32_t m = nearestEven(low(v, top));
-      m = (q * 2 < p) & (q < small) ? peak : m;
-      m = ((p * 2 < q) & (p < small)) | (p + q == 0) ? 0 : m;
-      o[x] = static_cast<T>(m);
-    }
-  }
-}
-
-// a where the mask is 0, b where it is peak
-template <typename T>
-void maskedMerge(const Buffer<T>& a, const Buffer<T>& b, const Buffer<T>& mask, PlaneOut out, int bits) {
-  const int w = a.width;
-  const uint32_t peak = (1U << bits) - 1;
-  for (int y = 0; y < a.height; ++y) {
-    const T* pa = a.line(y);
-    const T* pb = b.line(y);
-    const T* pm = mask.line(y);
-    T* __restrict o = row<T>(out, y);
-    for (int x = 0; x < w; ++x) {
-      const uint32_t m = pm[x];
-      const uint32_t v = pa[x] * (peak - m) + pb[x] * m + peak / 2 + 1;
-      o[x] = static_cast<T>((v + (v >> bits)) >> bits);  // the exact quotient by peak
-    }
-  }
-}
+inline int32_t shiftEven(int32_t v, int shift) { return (v + (1 << (shift - 1)) - 1 + ((v >> shift) & 1)) >> shift; }
 
 // Triangle filter to the chroma size, samples left aligned across and centred down, edges mirrored.
 template <typename T>
-Buffer<T> chromaMask(const Buffer<T>& in, int subW, int subH, int bits) {
+Buffer<T> chromaMask(const Buffer<T>& in, int subW, int subH, int bits, const RowKernels<T>& kernels) {
   const int rx = 1 << subW, ry = 1 << subH;
-  const int w = in.width;
-  const int width = w >> subW, height = in.height >> subH;
+  const int width = in.width >> subW, height = in.height >> subH;
   const auto mirror = [](int i, int size) {
     if (i < 0) i = -i - 1;
     if (i >= size) i = 2 * size - i - 1;
@@ -213,33 +94,29 @@ Buffer<T> chromaMask(const Buffer<T>& in, int subW, int subH, int bits) {
   const int shiftV = subH ? 2 * subH + 1 : 0, shiftH = 2 * subW;
   const int extra = bits == 8 ? 8 : 0;
   const auto round = [](int32_t v, int shift) { return (v + (1 << shift >> 1)) >> shift; };
-  Buffer<int32_t> down(in.width, height);
-  for (int y = 0; y < height; ++y) {
-    int32_t* __restrict o = down.line(y);
-    if (!subH) {
-      const T* p = in.line(y);
-      for (int x = 0; x < w; ++x) o[x] = p[x] << extra;
-      continue;
-    }
-    for (int k = 0; k < 2 * ry; ++k) {
-      const T* p = in.line(mirror(y * ry + k - ry / 2, in.height));
-      const int32_t weight = k < ry ? 2 * k + 1 : 4 * ry - 2 * k - 1;
-      for (int x = 0; x < w; ++x) o[x] += weight * (p[x] << extra);
-    }
-    for (int x = 0; x < w; ++x) o[x] = round(o[x], shiftV);
-  }
+  std::vector<int32_t> down(static_cast<size_t>(in.width));
   Buffer<T> out(width, height);
   for (int y = 0; y < height; ++y) {
-    const int32_t* p = down.line(y);
-    T* __restrict o = out.line(y);
-    for (int x = 0; x < width; ++x) {
-      if (subW == 1 && x > 0) {
-        const int32_t sum = (p[2 * x - 1] + 2 * p[2 * x] + p[2 * x + 1] + 2) >> 2;
-        o[x] = static_cast<T>(extra ? shiftEven(sum, extra) : sum);
-        continue;
+    std::fill(down.begin(), down.end(), 0);
+    if (subH) {
+      for (int j = 0; j < 2 * ry; ++j) {
+        const int32_t weight = j < ry ? 2 * j + 1 : 4 * ry - 2 * j - 1;
+        kernels.weigh(in.line(mirror(y * ry + j - ry / 2, in.height)), down.data(), weight, extra, in.width);
       }
+    } else {
+      kernels.weigh(in.line(y), down.data(), 1, extra, in.width);
+    }
+    int32_t* p = down.data();
+    const int w = in.width;
+    for (int x = 0; x < w; ++x) p[x] = round(p[x], shiftV);
+    T* o = out.line(y);
+    for (int x = 0; x < width; ++x) {
       int32_t sum = 0;
-      for (int k = 1 - rx; k < rx; ++k) sum += (rx - std::abs(k)) * p[mirror(x * rx + k, in.width)];
+      if (subW == 1 && x > 0) {
+        sum = p[2 * x - 1] + 2 * p[2 * x] + p[2 * x + 1];
+      } else {
+        for (int j = 1 - rx; j < rx; ++j) sum += (rx - std::abs(j)) * p[mirror(x * rx + j, w)];
+      }
       sum = round(sum, shiftH);
       o[x] = static_cast<T>(extra ? shiftEven(sum, extra) : sum);
     }
@@ -249,151 +126,114 @@ Buffer<T> chromaMask(const Buffer<T>& in, int subW, int subH, int bits) {
 
 template <typename T>
 void rebuildPlanes(int variant, const Picture& f, const PlaneIn (&previous)[3], const PlaneIn (&current)[3], const PlaneIn (&next)[3],
-                   const PlaneIn (&next2)[3], const PlaneOut (&out)[3]) {
+                   const PlaneIn (&next2)[3], const PlaneOut (&out)[3], const RowKernels<T>& k) {
   const int32_t peak = (1 << f.bits) - 1;
   const int32_t half = 1 << (f.bits - 1);
+  const int w = f.width, h = f.height;
+  const int widths[3] = {w, w >> f.subW, w >> f.subW}, heights[3] = {h, h >> f.subH, h >> f.subH};
   if (variant == 0) {
     for (int p = 0; p < 3; ++p) {
-      const int w = p ? f.width >> f.subW : f.width, h = p ? f.height >> f.subH : f.height;
-      for (int y = 0; y < h; ++y) {
-        const T *a = row<T>(previous[p], y), *b = row<T>(current[p], y), *c = row<T>(next[p], y), *d = row<T>(next2[p], y);
-        T* __restrict o = row<T>(out[p], y);
-        for (int x = 0; x < w; ++x) {
-          const int32_t v = limit(2 * (b[x] + c[x]) - a[x] - d[x], 2 * peak);
-          o[x] = static_cast<T>(shiftEven(v, 1));
-        }
+      for (int y = 0; y < heights[p]; ++y) {
+        k.around(row<T>(previous[p], y), row<T>(current[p], y), row<T>(next[p], y), row<T>(next2[p], y), row<T>(out[p], y), peak, widths[p]);
       }
     }
     return;
   }
 
-  const int w = f.width, h = f.height;
-  Buffer<T> mask(w, h), smooth(w, h);
   std::vector<Buffer<T>> first, second;  // the frame without the previous one, the next frame without the one after it
   for (int p = 0; p < 3; ++p) {
-    const int pw = p ? w >> f.subW : w, ph = p ? h >> f.subH : h;
-    first.emplace_back(pw, ph);
-    second.emplace_back(pw, ph);
-    extrapolate(current[p], previous[p], first.back(), peak);
-    extrapolate(next[p], next2[p], second.back(), peak);
+    first.emplace_back(widths[p], heights[p]);
+    second.emplace_back(widths[p], heights[p]);
+    for (int y = 0; y < heights[p]; ++y) {
+      k.extrapolate(row<T>(current[p], y), row<T>(previous[p], y), first.back().line(y), peak, widths[p]);
+      k.extrapolate(row<T>(next[p], y), row<T>(next2[p], y), second.back().line(y), peak, widths[p]);
+    }
   }
 
-  if (variant == 2 || variant == 3) blendMask(first[0], second[0], mask, half, peak);
-  if (variant == 1 || variant == 3) {
-    Buffer<T> raw(w, h), before(w, h), after(w, h), byDifference(w, h);
-    difference(previous[0], current[0], raw, half, peak);
-    maximum(raw, before);
-    difference(next[0], next2[0], raw, half, peak);
-    maximum(raw, after);
-    differenceMask(before, after, byDifference, f.bits, peak);
-    if (variant == 1) {
-      mask = std::move(byDifference);
-    } else {
-      // the blend mask counts only where the difference mask is undecided
-      for (int y = 0; y < h; ++y) {
-        const T* pd = byDifference.line(y);
-        T* __restrict o = mask.line(y);
-        for (int x = 0; x < w; ++x) {
-          const int32_t m = o[x], d = pd[x];
-          o[x] = static_cast<T>((m > 0) & (m < peak) & ((d == 0) | (d == peak)) ? d : m);
-        }
+  Buffer<T> mask(w, h), smooth(w, h);
+  if (variant >= 2) blendMask(first[0], second[0], mask, half, peak, k);
+  if (variant != 2) {
+    Buffer<T> raw(w, h), before(w, h), after(w, h);
+    spreadDifference(previous[0], current[0], raw, before, half, peak, k);
+    spreadDifference(next[0], next2[0], raw, after, half, peak, k);
+    for (int y = 0; y < h; ++y) {
+      if (variant == 1) {
+        k.differenceMask(before.line(y), after.line(y), mask.line(y), f.bits, w);
+      } else {
+        // the blend mask counts only where the difference mask is undecided
+        k.differenceMask(before.line(y), after.line(y), raw.line(y), f.bits, w);
+        k.decide(raw.line(y), mask.line(y), peak, w);
       }
     }
   }
-  convolve<T, true>(mask.in(), {smooth.data.data(), mask.in().stride}, w, h);
+  gauss<T>(mask.in(), smooth.out(), w, h, k);
 
-  maskedMerge(first[0], second[0], smooth, out[0], f.bits);
+  const auto combine = [&](int p, const Buffer<T>& m, PlaneOut target) {
+    for (int y = 0; y < heights[p]; ++y) k.masked(first[p].line(y), second[p].line(y), m.line(y), row<T>(target, y), f.bits, widths[p]);
+  };
+  combine(0, smooth, out[0]);
   if (variant == 1) {
-    Buffer<T> even(first[1].width, first[1].height);
-    std::fill(even.data.begin(), even.data.end(), static_cast<T>(half));
-    for (int p = 1; p < 3; ++p) maskedMerge(first[p], second[p], even, out[p], f.bits);
+    Buffer<T> even(widths[1], heights[1]);
+    std::fill_n(even.line(0), static_cast<size_t>(widths[1]) * static_cast<size_t>(heights[1]), static_cast<T>(half));
+    combine(1, even, out[1]);
+    combine(2, even, out[2]);
     return;
   }
-  const Buffer<T> chroma = f.subW || f.subH ? chromaMask(smooth, f.subW, f.subH, f.bits) : smooth;
+  const bool sub = f.subW || f.subH;
+  const Buffer<T> reduced = sub ? chromaMask(smooth, f.subW, f.subH, f.bits, k) : Buffer<T>(1, 1);
+  const Buffer<T>& chroma = sub ? reduced : smooth;
   for (int p = 1; p < 3; ++p) {
     if (variant == 2) {
-      maskedMerge(first[p], second[p], chroma, out[p], f.bits);
-      continue;
-    }
-    Buffer<T> merged(chroma.width, chroma.height);
-    maskedMerge(first[p], second[p], chroma, {merged.data.data(), merged.in().stride}, f.bits);
-    convolve<T, true>(merged.in(), out[p], chroma.width, chroma.height);
-  }
-}
-
-template <typename T>
-void mergePlane(PlaneIn a, PlaneIn b, PlaneOut out, int width, int height) {
-  for (int y = 0; y < height; ++y) {
-    const T* pa = row<T>(a, y);
-    const T* pb = row<T>(b, y);
-    T* __restrict o = row<T>(out, y);
-    for (int x = 0; x < width; ++x) {
-      if constexpr (std::is_floating_point_v<T>) {
-        o[x] = pa[x] + (pb[x] - pa[x]) * 0.5F;
-      } else {
-        o[x] = static_cast<T>((pa[x] + pb[x] + 1) >> 1);
-      }
+      combine(p, chroma, out[p]);
+    } else {
+      Buffer<T> merged(widths[p], heights[p]);
+      combine(p, chroma, merged.out());
+      gauss<T>(merged.in(), out[p], widths[p], heights[p], k);
     }
   }
 }
 
-template <typename T>
-void removeGrainPlane(PlaneIn in, PlaneOut out, int width, int height) {
+// Float versions of the kernels removeGrain() needs.
+void clipFloat(const float* a, const float* b, const float* c, float* o, int width) {
+  for (int x = 0; x < width; ++x) {
+    float v[8] = {a[x - 1], a[x], a[x + 1], b[x - 1], b[x + 1], c[x - 1], c[x], c[x + 1]};
+    std::sort(v, v + 8);
+    o[x] = std::min(std::max(b[x], v[1]), v[6]);
+  }
+}
+void blurFloat(const float* a, const float* b, const float* c, float* o, int width) {
+  for (int x = 0; x < width; ++x) {
+    o[x] = (a[x - 1] + a[x + 1] + c[x - 1] + c[x + 1] + 2 * (a[x] + b[x - 1] + b[x + 1] + c[x]) + 4 * b[x]) / 16;
+  }
+}
+
+template <typename T, typename Clip, typename Blur>
+void removeGrainPlane(PlaneIn in, PlaneOut out, int width, int height, Clip clip, Blur blur) {
   if (width < 2 || height < 2) {
     for (int y = 0; y < height; ++y) std::copy_n(row<T>(in, y), width, row<T>(out, y));
     return;
   }
-  // rows with one mirrored pixel on each side
+  // rows with one mirrored pixel on each side; the three rows of a window take turns
   const auto w = static_cast<size_t>(width);
-  const auto fill = [&](const T* p, std::vector<T>& line) {
-    std::copy_n(p, w, line.begin() + 1);
-    line[0] = p[1];
-    line[w + 1] = p[w - 2];
+  std::vector<T> store[3] = {std::vector<T>(w + 2), std::vector<T>(w + 2), std::vector<T>(w + 2)};
+  const auto pass = [&](PlaneIn source, PlaneOut target, auto filter) {
+    const auto fill = [&](int y) {
+      const T* p = row<T>(source, y);
+      std::vector<T>& line = store[y % 3];
+      std::copy_n(p, w, line.begin() + 1);
+      line[0] = p[1];
+      line[w + 1] = p[w - 2];
+    };
+    const auto at = [&](int y) { return store[y % 3].data() + 1; };
+    fill(0);
+    for (int y = 0; y < height; ++y) {
+      if (y + 1 < height) fill(y + 1);
+      filter(at(y ? y - 1 : 1), at(y), at(y + 1 < height ? y + 1 : height - 2), row<T>(target, y), width);
+    }
   };
-  const auto mirror = [&](int y) { return y < 0 ? 1 : y >= height ? height - 2 : y; };
-  std::vector<T> above(w + 2), here(w + 2), below(w + 2);
-
-  // limit every pixel to the second smallest and second largest of its neighbours
   Buffer<T> clipped(width, height);
-  for (int y = 0; y < height; ++y) {
-    fill(row<T>(in, mirror(y - 1)), above);
-    fill(row<T>(in, y), here);
-    fill(row<T>(in, mirror(y + 1)), below);
-    const T *a = above.data() + 1, *b = here.data() + 1, *c = below.data() + 1;
-    T* __restrict o = clipped.line(y);
-    for (int x = 0; x < width; ++x) {
-      T min1 = low(a[x - 1], a[x]), min2 = high(a[x - 1], a[x]);
-      T max1 = min2, max2 = min1;
-      const auto take = [&](T v) {
-        min2 = low(min2, high(min1, v));
-        min1 = low(min1, v);
-        max2 = high(max2, low(max1, v));
-        max1 = high(max1, v);
-      };
-      take(a[x + 1]);
-      take(b[x - 1]);
-      take(b[x + 1]);
-      take(c[x - 1]);
-      take(c[x]);
-      take(c[x + 1]);
-      o[x] = low(high(b[x], min2), max2);
-    }
-  }
-  for (int y = 0; y < height; ++y) {
-    fill(clipped.line(mirror(y - 1)), above);
-    fill(clipped.line(y), here);
-    fill(clipped.line(mirror(y + 1)), below);
-    const T *a = above.data() + 1, *b = here.data() + 1, *c = below.data() + 1;
-    T* __restrict o = row<T>(out, y);
-    for (int x = 0; x < width; ++x) {
-      const auto sum = a[x - 1] + a[x + 1] + c[x - 1] + c[x + 1] + 2 * (a[x] + b[x - 1] + b[x + 1] + c[x]) + 4 * b[x];
-      if constexpr (std::is_floating_point_v<T>) {
-        o[x] = sum / 16;
-      } else {
-        o[x] = static_cast<T>((sum + 8) >> 4);
-      }
-    }
-  }
+  pass(in, clipped.out(), clip);
+  pass(clipped.in(), out, blur);
 }
 
 }  // namespace
@@ -403,8 +243,8 @@ Range minMax(PlaneIn p, int width, int height) {
   for (int y = 0; y < height; ++y) {
     const uint8_t* s = row<uint8_t>(p, y);
     for (int x = 0; x < width; ++x) {
-      least = low(least, s[x]);
-      most = high(most, s[x]);
+      least = std::min(least, s[x]);
+      most = std::max(most, s[x]);
     }
   }
   return {least, most};
@@ -424,32 +264,37 @@ double motionMetric(PlaneIn a, PlaneIn b, int width, int height) {
   return share * 255.0 + kMagicOffset;
 }
 
-void merge(PlaneIn a, PlaneIn b, PlaneOut out, int width, int height, int bits) {
-  if (bits == 32) {
-    mergePlane<float>(a, b, out, width, height);
-  } else if (bits == 8) {
-    mergePlane<uint8_t>(a, b, out, width, height);
-  } else {
-    mergePlane<uint16_t>(a, b, out, width, height);
+void merge(PlaneIn a, PlaneIn b, PlaneOut out, int width, int height, int bits, const Kernels& k) {
+  for (int y = 0; y < height; ++y) {
+    if (bits == 32) {
+      const float* pa = row<float>(a, y);
+      const float* pb = row<float>(b, y);
+      float* o = row<float>(out, y);
+      for (int x = 0; x < width; ++x) o[x] = pa[x] + (pb[x] - pa[x]) * 0.5F;
+    } else if (bits == 8) {
+      k.u8.merge(row<uint8_t>(a, y), row<uint8_t>(b, y), row<uint8_t>(out, y), width);
+    } else {
+      k.u16.merge(row<uint16_t>(a, y), row<uint16_t>(b, y), row<uint16_t>(out, y), width);
+    }
   }
 }
 
 void rebuild(int variant, const Picture& format, const PlaneIn (&previous)[3], const PlaneIn (&current)[3],
-             const PlaneIn (&next)[3], const PlaneIn (&next2)[3], const PlaneOut (&out)[3]) {
+             const PlaneIn (&next)[3], const PlaneIn (&next2)[3], const PlaneOut (&out)[3], const Kernels& k) {
   if (format.bits == 8) {
-    rebuildPlanes<uint8_t>(variant, format, previous, current, next, next2, out);
+    rebuildPlanes<uint8_t>(variant, format, previous, current, next, next2, out, k.u8);
   } else {
-    rebuildPlanes<uint16_t>(variant, format, previous, current, next, next2, out);
+    rebuildPlanes<uint16_t>(variant, format, previous, current, next, next2, out, k.u16);
   }
 }
 
-void removeGrain(PlaneIn in, PlaneOut out, int width, int height, int bits) {
+void removeGrain(PlaneIn in, PlaneOut out, int width, int height, int bits, const Kernels& k) {
   if (bits == 32) {
-    removeGrainPlane<float>(in, out, width, height);
+    removeGrainPlane<float>(in, out, width, height, clipFloat, blurFloat);
   } else if (bits == 8) {
-    removeGrainPlane<uint8_t>(in, out, width, height);
+    removeGrainPlane<uint8_t>(in, out, width, height, k.u8.clip, k.u8.blur);
   } else {
-    removeGrainPlane<uint16_t>(in, out, width, height);
+    removeGrainPlane<uint16_t>(in, out, width, height, k.u16.clip, k.u16.blur);
   }
 }
 

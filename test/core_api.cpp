@@ -2,6 +2,7 @@
 // C interface to the core for test_core.py; not part of the plugin.
 #include "core/cadence.hpp"
 #include "core/decision.hpp"
+#include "core/kernels.hpp"
 #include "core/picture.hpp"
 
 #if defined(_WIN32)
@@ -11,6 +12,18 @@
 #endif
 
 using namespace deblends;
+
+namespace {
+const Kernels* kernels = selectKernels(-1);
+}
+
+// Name of the instruction set that is used from now on, null when it is not available.
+API const char* t_kernels(int opt) {
+  const Kernels* k = selectKernels(opt);
+  if (!k) return nullptr;
+  kernels = k;
+  return k->name;
+}
 
 // out: numr, denm, output frames, fpsNum, fpsDen; sources: input frame of every output frame (at least `frames` entries)
 API void t_cadence(int64_t fpsNum, int64_t fpsDen, double target, int resolve, int frames, int64_t* out, int32_t* sources, double* frfac) {
@@ -61,10 +74,10 @@ API double t_motion(const void* a, const void* b, ptrdiff_t stride, int width, i
   return motionMetric({a, stride}, {b, stride}, width, height);
 }
 API void t_merge(const void* a, const void* b, void* out, ptrdiff_t stride, int width, int height, int bits) {
-  merge({a, stride}, {b, stride}, {out, stride}, width, height, bits);
+  merge({a, stride}, {b, stride}, {out, stride}, width, height, bits, *kernels);
 }
 API void t_denoise(const void* a, void* out, ptrdiff_t stride, int width, int height, int bits) {
-  removeGrain({a, stride}, {out, stride}, width, height, bits);
+  removeGrain({a, stride}, {out, stride}, width, height, bits, *kernels);
 }
 // in: 12 planes (previous, current, next, next2 with 3 planes each) without padding, out: 3 planes
 API void t_rebuild(int variant, int width, int height, int bits, int subW, int subH, const void* const* in, void* const* out) {
@@ -76,5 +89,5 @@ API void t_rebuild(int variant, int width, int height, int bits, int subW, int s
     for (int f = 0; f < 4; ++f) planes[f][p] = {in[f * 3 + p], stride};
     result[p] = {out[p], stride};
   }
-  rebuild(variant, {width, height, bits, subW, subH}, planes[0], planes[1], planes[2], planes[3], result);
+  rebuild(variant, {width, height, bits, subW, subH}, planes[0], planes[1], planes[2], planes[3], result, *kernels);
 }

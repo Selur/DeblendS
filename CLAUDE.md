@@ -1,6 +1,6 @@
 # Notes for Claude
 
-VapourSynth plugin (API 4) that removes blended frames, a port of the Python script `deblendS.py` of
+Plugin for VapourSynth (API 4) and AviSynth+ (one file) that removes blended frames, a port of the Python script `deblendS.py` of
 [VapoursynthScriptsInHybrid](https://github.com/Selur/VapoursynthScriptsInHybrid). MIT. User
 documentation is `README.md`.
 
@@ -16,16 +16,30 @@ documentation is `README.md`.
   `std.MaskedMerge(first_plane=True)` scales its mask with a triangle filter, left aligned across and centred down,
   rounded after each pass (vertical first; 8 bit works on 16 bit in between).
 
-  Loops are written for auto-vectorization (`/Qvec-report:2`): `__restrict` outputs, local widths, by-value `low`/`high`.
+- `detection.*`: `shrink()` makes the small 8 bit picture of a frame, `measure()` the four numbers of a frame from the
+  small pictures n+2 .. n+5. Equal to the filter chain of the script in VapourSynth: point positions with the brackets of
+  `positions()`, 14 bit weights with the rounding error carried on, 16 bit between the passes, the cheaper pass order
+  (`acrossFirst()`), chroma left aligned, cubic (0, 1/2) for other subsamplings, conversion to 8 bit half to even.
+- `kernels*`, `ops_sse.hpp`, `cpu.cpp`: row loops over the operations `V` of an instruction set (C++, SSE2, SSE4.1, AVX,
+  AVX2, AVX-512, NEON), one table per set, chosen at runtime (`opt`). The files are compiled with the flags of their set:
+  nothing from the standard library in `kernels_impl.hpp`, or a shared inline function ends up in the program in its
+  AVX version. AVX uses 128 bit operations, it has no wider integer ones.
 
-## Plugin (`src/vs_plugin.cpp`)
+## VapourSynth (`src/vs_plugin.cpp`)
 
-- `statistics()` chains core filters (`invoke`) to the small detection pictures; the internal node `DeblendSStats` packs
-  the four numbers of a frame into a frame of `sizeof(FrameStats)` bytes, calculated in parallel and cached by the core.
+- Internal nodes: `DeblendSSmall` holds the small picture of a frame, `DeblendSStats` packs its numbers into a frame of
+  `sizeof(FrameStats)` bytes; both are calculated in parallel and cached by the core.
 - `deblendGetFrame()`: `advance()` requests missing statistics in blocks (`kScanBlock`), `collect()` feeds them to the
   `Timeline` in order under the mutex, then only the pictures that are shown are requested. Requesting again in
   `arAllFramesReady` is how `std.FrameEval` works, too.
 - `src/statsfile.*`: written when the last statistics have arrived; `fits()` measures five frames again before use.
+
+## AviSynth+ (`src/avs_plugin.cpp`)
+
+- `GetFrame()` cannot request frames ahead: `choose()` measures what is missing one by one under the mutex, `Meter` keeps
+  the last small pictures so that every source frame is read once. The last output frame finishes the statistics file.
+- `setup.hpp`: checks and messages both hosts share. `formatKey()` gives VapourSynth's format number, so the statistics
+  files are interchangeable.
 
 ## Deliberate differences to the script
 
@@ -42,6 +56,8 @@ documentation is `README.md`.
   `src/version.hpp`; never raise it or tag on your own initiative.
 - `test/test_deblends.py`: self-contained, for CI: decisions and pictures of a generated clip against
   `test/expected.json`, the same on every system. Record again (`--record`) only after the other tests have passed.
+- `test/kernels_test.cpp`: every row kernel of every instruction set against C++ (`meson test`, `build\kernels_test.exe`).
+- `test/compare_hosts.py` (Windows): AviSynth+ through `avs2yuv64` against VapourSynth, frames and statistics files.
 - `test/reference.py`: records or checks the results of the script on real clips and a synthetic one.
 - `test/test_core.py`: core against those records and against the script and the VapourSynth filters; everything must be
   identical. cranexpr 0.14 does not limit its results to the peak of 9 to 14 bit, the test does it.

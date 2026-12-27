@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "core/kernels.hpp"
+
 namespace deblends {
 
 struct PlaneIn {
@@ -27,7 +29,7 @@ Range minMax(PlaneIn p, int width, int height);
 double motionMetric(PlaneIn a, PlaneIn b, int width, int height);
 
 // Mean of two planes; bits = 8..16, or 32 for float samples.
-void merge(PlaneIn a, PlaneIn b, PlaneOut out, int width, int height, int bits);
+void merge(PlaneIn a, PlaneIn b, PlaneOut out, int width, int height, int bits, const Kernels& k);
 
 struct Picture {
   int width;  // luma
@@ -38,9 +40,9 @@ struct Picture {
 };
 // Rebuilds a blended frame from itself and its neighbours; variant 0..3 = pp0..pp3. YUV integer only.
 void rebuild(int variant, const Picture& format, const PlaneIn (&previous)[3], const PlaneIn (&current)[3],
-             const PlaneIn (&next)[3], const PlaneIn (&next2)[3], const PlaneOut (&out)[3]);
+             const PlaneIn (&next)[3], const PlaneIn (&next2)[3], const PlaneOut (&out)[3], const Kernels& k);
 
 // RemoveGrain mode 2, then mode 12, borders mirrored; bits = 8..16, or 32 for float samples.
-void removeGrain(PlaneIn in, PlaneOut out, int width, int height, int bits);
+void removeGrain(PlaneIn in, PlaneOut out, int width, int height, int bits, const Kernels& k);
 
 }  // namespace deblends

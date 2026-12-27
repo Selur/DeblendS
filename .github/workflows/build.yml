@@ -21,10 +21,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Every instruction set the runner has against plain C++.
+      - name: Test the kernels
+        shell: bash
+        run: |
+          python3 -m venv tools || python -m venv tools
+          source tools/bin/activate 2>/dev/null || source tools/Scripts/activate
+          python -m pip install -q meson ninja
+          meson setup build-test ${{ runner.os == 'Windows' && '--vsenv' || '' }}
+          meson test -C build-test -v
+
       - name: Build wheel
         uses: pypa/cibuildwheel@v4.3
         env:
-          # The plugin only uses the VapourSynth C API, so one interpreter is enough;
+          # The plugin only uses the VapourSynth/AviSynth+ C++ APIs, so one interpreter is enough;
           # the wheel is re-tagged to py3-none below.
           CIBW_BUILD: cp312-*
           CIBW_SKIP: '*-musllinux*'
@@ -49,7 +59,7 @@ jobs:
           python -m wheel tags --python-tag py3 --abi-tag none --remove wheelhouse/*.whl
           ls wheelhouse
 
-      # Manual VapourSynth installs need the bare plugin file, not a wheel.
+      # AviSynth+ (and manual VapourSynth installs) need the bare plugin file, not a wheel.
       - name: Package plugin binary
         shell: bash
         run: |

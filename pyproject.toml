@@ -5,7 +5,7 @@ requires = ['meson-python>=0.15']
 [project]
 name = 'vapoursynth-deblends'
 dynamic = ['version']
-description = 'DeblendS: removes blended frames, for VapourSynth'
+description = 'DeblendS: removes blended frames, for VapourSynth and AviSynth+'
 readme = 'README.md'
 license = {text = 'MIT'}
 requires-python = '>=3.8'
