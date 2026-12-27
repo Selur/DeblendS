@@ -1,8 +1,10 @@
 """Tests the core library against deblendS.py and the results recorded by reference.py.
 
     python test_core.py --lib build/core_test.dll --scripts DIR --plugins DLL... [--reference DIR] [--only PART...]
+    python test_core.py --lib build/core_test.dll --only jumps
 
-Everything is expected to be identical. Parts: reference, decisions, jumps, cadence, pictures, small.
+Everything is expected to be identical. Parts: reference, decisions, jumps, cadence, pictures, small. The jumps need
+neither the script nor VapourSynth.
 """
 import argparse
 import ctypes
@@ -15,9 +17,12 @@ import random
 import sys
 
 import numpy
-import vapoursynth as vs
 
-core = vs.core
+try:
+    import vapoursynth as vs
+    core = vs.core
+except ImportError:
+    vs = core = None
 c_double, c_int, c_i64, c_void = ctypes.c_double, ctypes.c_int, ctypes.c_int64, ctypes.c_void_p
 failures = 0
 
@@ -295,17 +300,22 @@ def test_small(lib, script):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--lib', required=True)
-    parser.add_argument('--scripts', required=True, help='folder of deblendS.py and its modules')
+    parser.add_argument('--scripts', help='folder of deblendS.py and its modules, for everything but the jumps')
     parser.add_argument('--plugins', nargs='*', default=[])
     parser.add_argument('--reference', help='folder written by reference.py')
     parser.add_argument('--opt', type=int, help='only this instruction set')
     parser.add_argument('--only', nargs='*', default=['reference', 'decisions', 'jumps', 'cadence', 'pictures', 'small'])
     args = parser.parse_args()
+    lib = load(args.lib)
+    if set(args.only) == {'jumps'}:
+        test_jumps(lib, None)
+        return 1 if failures else 0
+    if not args.scripts or core is None:
+        parser.error('everything but the jumps needs --scripts and VapourSynth')
     for plugin in args.plugins:
         core.std.LoadPlugin(os.path.abspath(plugin))
     sys.path.insert(0, os.path.abspath(args.scripts))
     import deblendS
-    lib = load(args.lib)
     if 'reference' in args.only and args.reference:
         test_reference(lib, deblendS, args.reference)
     for name, test in (('decisions', test_decisions), ('jumps', test_jumps), ('cadence', test_cadence)):

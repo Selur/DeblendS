@@ -2,7 +2,8 @@
 // VapourSynth interface (API 4): deblends.DeblendS.
 //
 // Internal nodes reduce every frame to a small picture and pack its statistics into a tiny frame, so the core calculates
-// them for many frames in parallel and caches them. The them for many frames in parallel and caches them. The output filter
+// them for many frames in parallel and caches them. The output filter requests the statistics its decision needs, then
+// only the pictures that are shown.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -268,7 +269,7 @@ void collect(Deblend* d, void** frameData, VSFrameContext* ctx, VSCore* core, co
   }
   // complete, so nothing changes the statistics any more
   if (!path.empty() && !writeStats(path, d->statsKey, d->timeline->stats())) {
-    api->logMessage(mtWarning, ("DeblendS: cannot write the statistics file " + path).c_str(), core);
+    api->logMessage(mtWarning, ("DeblendS: " + (kStatsError + path)).c_str(), core);
   }
 }
 
@@ -422,7 +423,7 @@ void create(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* api) {
   Node dclip = arg.node("dclip");
   if (!dclip) dclip = d->clip.share();
   need(isYuv(dclip.info()), "dclip must be YUV with a constant format, 8 to 16 bit integer or 32 bit float");
-  need(dclip.info().numFrames >= kMinFrames, "dclip must have at least 5 frames");
+  need(dclip.info().numFrames == d->frames, kDclipLengthError);
   if (d->interp) {
     need(vsh::isSameVideoInfo(&d->interp.info(), &d->vi), kInterpError);
   }
@@ -483,6 +484,7 @@ void create(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* api) {
       for (int k = 0; k < d->frames; ++k) d->timeline->store(k, saved[static_cast<size_t>(k)]);
       d->statsPath.clear();
     }
+    if (!d->statsPath.empty() && !canWriteStats(d->statsPath)) throw std::runtime_error(kStatsError + d->statsPath);
   }
 
   std::vector<VSFilterDependency> deps = {{d->clip.get(), rpGeneral}, {d->stats.get(), rpGeneral}};

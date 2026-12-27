@@ -80,11 +80,13 @@ def main():
         path = os.path.join(folder, 'statistics.bin')
         checks['statistics file while scanning'] = ref.digest(make(statsfile=path)) == straight and os.path.exists(path)
         checks['statistics file read'] = ref.digest(make(statsfile=path)) == straight
-    try:
-        make(omode='7')
-        checks['error'] = False
-    except vs.Error:
-        checks['error'] = True
+    nowhere = os.path.join(tempfile.gettempdir(), 'deblends-no-such-folder', 'statistics.bin')
+    for name, kw in (('error', dict(omode='7')), ('error: dclip length', dict(dclip=clip[:-1])), ('error: statistics file path', dict(statsfile=nowhere))):
+        try:
+            make(**kw)
+            checks[name] = False
+        except vs.Error:
+            checks[name] = True
     for name, good in checks.items():
         print('ok  ' if good else 'FAIL', name)
         if not good:

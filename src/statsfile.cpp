@@ -26,7 +26,21 @@ std::filesystem::path toPath(const std::string& path) {
 #endif
 }
 
+std::filesystem::path temporaryFor(const std::filesystem::path& target) {
+  auto temporary = target;
+  temporary += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp";
+  return temporary;
+}
+
 }  // namespace
+
+bool canWriteStats(const std::string& path) {
+  const auto temporary = temporaryFor(toPath(path));
+  const bool created = std::ofstream(temporary, std::ios::binary | std::ios::trunc).is_open();
+  std::error_code ignored;
+  std::filesystem::remove(temporary, ignored);
+  return created;
+}
 
 bool readStats(const std::string& path, const StatsKey& key, std::vector<FrameStats>& stats) {
   std::ifstream in(toPath(path), std::ios::binary);
@@ -49,8 +63,7 @@ bool readStats(const std::string& path, const StatsKey& key, std::vector<FrameSt
 
 bool writeStats(const std::string& path, const StatsKey& key, const std::vector<FrameStats>& stats) {
   const auto target = toPath(path);
-  auto temporary = target;
-  temporary += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp";
+  const auto temporary = temporaryFor(target);
   std::error_code error;
   {
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);

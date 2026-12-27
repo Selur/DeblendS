@@ -21,15 +21,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Every instruction set the runner has against plain C++.
-      - name: Test the kernels
+      # meson.build, src/version.hpp and the tag of a release name the same version.
+      - name: Check the version
+        shell: bash
+        run: |
+          version=$(tr -d '\r' < meson.build | sed -n "s/^  version : '\(.*\)'$/\1/p")
+          header=$(tr -d '\r' < src/version.hpp | sed -n 's/^#define DEBLENDS_VERSION "\(.*\)"$/\1/p')
+          major=$(tr -d '\r' < src/version.hpp | sed -n 's/^#define DEBLENDS_VERSION_MAJOR \(.*\)$/\1/p')
+          minor=$(tr -d '\r' < src/version.hpp | sed -n 's/^#define DEBLENDS_VERSION_MINOR \(.*\)$/\1/p')
+          echo "meson.build $version, version.hpp $header ($major.$minor), ref $GITHUB_REF_NAME"
+          [ -n "$version" ] || exit 1
+          [ "$version" = "$header" ] || exit 1
+          [ "${version%.*}" = "$major.$minor" ] || exit 1
+          [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" = "v$version" ] || exit 1
+
+      # Every instruction set the runner has against plain C++; decisions after jumps against a run from the first frame.
+      - name: Test the kernels and the jumps
         shell: bash
         run: |
           python3 -m venv tools || python -m venv tools
           source tools/bin/activate 2>/dev/null || source tools/Scripts/activate
-          python -m pip install -q meson ninja
+          python -m pip install -q meson ninja numpy
           meson setup build-test ${{ runner.os == 'Windows' && '--vsenv' || '' }}
           meson test -C build-test -v
+          meson compile -C build-test core_test
+          python test/test_core.py --only jumps --lib \
+            "$(ls build-test/core_test.dll build-test/libcore_test.so build-test/libcore_test.dylib 2>/dev/null | head -1)"
 
       - name: Build wheel
         uses: pypa/cibuildwheel@v4.3

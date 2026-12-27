@@ -21,6 +21,8 @@ constexpr char kOptError[] = "opt must be -1 (automatic) to 5 and available on t
 constexpr char kRateError[] = "fpsnum and fpsden must be positive";
 constexpr char kNoRateError[] = "omode 6 needs a clip with a constant frame rate";
 constexpr char kFloatError[] = "omode pp0 to pp3 needs integer samples";
+constexpr char kDclipLengthError[] = "dclip must have as many frames as clip";
+constexpr char kStatsError[] = "cannot write the statistics file ";
 constexpr char kInterpError[] = "interp must have the format and size of clip";
 
 // variant: 0..3 for pp0..pp3, otherwise -1. False when the text is none of the modes.

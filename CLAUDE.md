@@ -40,7 +40,8 @@ documentation is `README.md`.
 - `deblendGetFrame()`: `advance()` requests the statistics the `Timeline` asks for, `collect()` stores them
   under the mutex, then only the pictures that are shown are requested. Requesting again in
   `arAllFramesReady` is how `std.FrameEval` works, too.
-- `src/statsfile.*`: written when the last statistics have arrived; `fits()` measures five frames again before use.
+- `src/statsfile.*`: written when the last statistics have arrived; `fits()` measures five frames again before use. A path that cannot
+  be written is an error at creation (`canWriteStats()`); a failure later only warns.
 
 ## AviSynth+ (`src/avs_plugin.cpp`)
 
@@ -67,6 +68,7 @@ documentation is `README.md`.
 - `test/kernels_test.cpp`: every row kernel of every instruction set against C++ (`meson test`, `build\kernels_test.exe`).
 - `test/compare_hosts.py` (Windows): AviSynth+ through `avs2yuv64` against VapourSynth, frames and statistics files.
 - `test/reference.py`: records or checks the results of the script on real clips and a synthetic one.
+- `test/test_core.py --only jumps` needs neither the script nor VapourSynth and runs in CI.
 - `test/test_core.py`: core against those records and against the script and the VapourSynth filters; everything must be
   identical. cranexpr 0.14 does not limit its results to the peak of 9 to 14 bit, the test does it.
 - `test/test_plugin.py`: plugin against the script on real clips, access order, threads, statistics file, errors. Float

@@ -26,7 +26,7 @@ DeblendS(fpsnum=24000, fpsden=1001)                             # AviSynth+
 | Argument | Default | Meaning |
 |---|---|---|
 | `clip` | required | YUV, 8 to 16 bit integer or 32 bit float (`pp0` to `pp3`: integer only), progressive, at least 5 frames |
-| `dclip` | `clip` | clip that is only used for the detection, for example a denoised version; use spatial denoisers only, temporal ones remove what the detection looks for |
+| `dclip` | `clip` | clip that is only used for the detection, for example a denoised version; use spatial denoisers only, temporal ones remove what the detection looks for. As many frames as `clip`, any size |
 | `interp` | none | clip whose frame n lies half way between the frames n-1 and n+1 of `clip`; shown in place of blends that would otherwise remain |
 | `omode` | `"6"` | `"6"`: follow the cadence and reduce the rate to `fpsnum`/`fpsden`. The others keep the rate and replace a blend: `"1"` by the previous frame, `"2"` by the next, `"3"` by the more similar one, `"4"` by the clearer one, `"5"` also handles double blends. `"pp0"` to `"pp3"` rebuild blends from the frames around them, without a mask, by a difference mask, by a blend mask and by both |
 | `mode` | 2 | 0, 1: choose frames only; 2: also use duplicates; 3: also merge near duplicates; 4: both. Negative: chroma takes part in the detection |
@@ -34,7 +34,7 @@ DeblendS(fpsnum=24000, fpsden=1001)                             # AviSynth+
 | `bsize` | 32 | size of the detection pictures, 8 to 256. A calibration value: larger is not more sensitive |
 | `fpsnum`, `fpsden` | next common rate below that of the clip, 1 | target rate for `omode="6"`. `fpsden` counts only together with `fpsnum`. A rate above that of the clip or below a fifth of it leaves the clip as it is |
 | `denoise` | 0 (`false`) | 1 (`true`): clean the detection clip with RemoveGrain 2 and 12 |
-| `statsfile` | none | file for the measurements. It is written once the whole clip has been processed and used from then on, also with other values of `omode` 1 to 6, `thresh`, `fpsnum` and a `mode` of the same sign. A file that does not fit the clip is replaced. Both hosts can use the same file |
+| `statsfile` | none | file for the measurements. It is written once the whole clip has been processed and used from then on, also with other values of `omode` 1 to 6, `thresh`, `fpsnum` and a `mode` of the same sign. A file that does not fit the clip is replaced. A path that cannot be written is an error. Both hosts can use the same file |
 | `show` | 0 (`false`) | 1 (`true`): write the decision into the picture, see [Tuning](#tuning) |
 | `opt` | -1 | instruction set, for tests: -1 automatic, 0 C++, 1 SSE2 or NEON, 2 SSE4.1, 3 AVX, 4 AVX2, 5 AVX-512. The result is always the same |
 

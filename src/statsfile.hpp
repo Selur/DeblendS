@@ -24,6 +24,8 @@ struct StatsKey {
 
 // False when the file is missing, damaged or made with other settings.
 bool readStats(const std::string& path, const StatsKey& key, std::vector<FrameStats>& stats);
+// False when no file can be created next to path.
+bool canWriteStats(const std::string& path);
 // Written under a temporary name first, so that a reader never sees half a file.
 bool writeStats(const std::string& path, const StatsKey& key, const std::vector<FrameStats>& stats);
 

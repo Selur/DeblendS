@@ -5,6 +5,7 @@
 // measured one after the other under a mutex. Every source frame is read once for that, the last small pictures are kept.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <memory>
@@ -118,6 +119,7 @@ class DeblendS : public GenericVideoFilter {
         setup_.statsPath.clear();
       }
       meter_.forget();
+      if (!setup_.statsPath.empty() && !canWriteStats(setup_.statsPath)) env->ThrowError("DeblendS: %s%s", kStatsError, setup_.statsPath.c_str());
     }
     const Decimation& d = setup_.decimation;
     if (setup_.settings.cadence.decimates()) {
@@ -189,7 +191,8 @@ class DeblendS : public GenericVideoFilter {
     if (timeline_.missing() == 0) {
       const std::string path = setup_.statsPath;
       setup_.statsPath.clear();
-      if (!writeStats(path, setup_.statsKey, timeline_.stats())) env->ThrowError("DeblendS: cannot write the statistics file %s", path.c_str());
+      // the frames are fine without the file, and the host has no log
+      if (!writeStats(path, setup_.statsKey, timeline_.stats())) std::fprintf(stderr, "DeblendS: %s%s\n", kStatsError, path.c_str());
     }
     return c;
   }
@@ -255,7 +258,7 @@ AVSValue __cdecl create(AVSValue args, void*, IScriptEnvironment* env) {
   need(!vi.IsFieldBased() && !dvi.IsFieldBased(), "separated fields are not supported", env);
   need(vi.num_frames >= kMinFrames, "clip must have at least 5 frames", env);
   need(isYuv(dvi), "dclip must be planar YUV with 8 to 16 bit or 32 bit float", env);
-  need(dvi.num_frames >= kMinFrames, "dclip must have at least 5 frames", env);
+  need(dvi.num_frames == vi.num_frames, kDclipLengthError, env);
   if (interp) {
     const VideoInfo& ivi = interp->GetVideoInfo();
     need(ivi.IsSameColorspace(vi) && ivi.width == vi.width && ivi.height == vi.height, kInterpError, env);
