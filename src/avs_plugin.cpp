@@ -17,6 +17,7 @@
 #include "core/decision.hpp"
 #include "core/detection.hpp"
 #include "core/kernels.hpp"
+#include "core/overlay.hpp"
 #include "core/picture.hpp"
 #include "setup.hpp"
 #include "statsfile.hpp"
@@ -95,6 +96,7 @@ struct Setup {
   DetectionSettings detection;
   Decimation decimation;
   const Kernels* kernels = nullptr;
+  std::string shownMode;  // omode for the text in the picture, empty = no text
   std::string statsPath;
   StatsKey statsKey;
 };
@@ -131,14 +133,21 @@ class DeblendS : public GenericVideoFilter {
 
   PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment* env) override {
     n = std::min(std::max(n, 0), vi.num_frames - 1);
-    const Choice c = choose(setup_.decimation.source(n), n == vi.num_frames - 1, env);
+    const int source = setup_.decimation.source(n);
+    const Choice c = choose(source, n == vi.num_frames - 1, env);
     PVideoFrame out = render(c, env);
+    const double thresh = std::fabs(setup_.settings.thresh) + 0.01;
+    if (!setup_.shownMode.empty()) {
+      env->MakeWritable(&out);
+      const PlaneOut planes[3] = {writePlane(out, 0), writePlane(out, 1), writePlane(out, 2)};
+      drawText(planes, picture_, describe(source, setup_.shownMode, c, thresh));
+    }
     AVSMap* props = env->getFramePropsRW(out);
     env->propSetInt(props, "DeblendTarget", c.target, PROPAPPENDMODE_REPLACE);
     env->propSetInt(props, "DeblendUseMec", c.merge, PROPAPPENDMODE_REPLACE);
     env->propSetInt(props, "DeblendIsBlend", c.blend, PROPAPPENDMODE_REPLACE);
     env->propSetInt(props, "DeblendUsePP", c.rebuild, PROPAPPENDMODE_REPLACE);
-    env->propSetFloat(props, "DeblendThr", std::fabs(setup_.settings.thresh) + 0.01, PROPAPPENDMODE_REPLACE);
+    env->propSetFloat(props, "DeblendThr", thresh, PROPAPPENDMODE_REPLACE);
     if (vi.num_frames != frames_) {
       env->propSetInt(props, "_DurationNum", vi.fps_denominator, PROPAPPENDMODE_REPLACE);
       env->propSetInt(props, "_DurationDen", vi.fps_numerator, PROPAPPENDMODE_REPLACE);
@@ -289,9 +298,9 @@ AVSValue __cdecl create(AVSValue args, void*, IScriptEnvironment* env) {
   d.denoise = args[kDenoise].AsBool(false);
   setup.statsKey = {vi.num_frames, dvi.width, dvi.height, formatKey(dvi), bsize, d.chroma, d.pp, d.denoise};
 
-  AVSValue result = new DeblendS(clip, dclip, interp, setup, env);
-  if (args[kShow].AsBool(false)) result = env->Invoke("propShow", AVSValue(&result, 1));
-  return result;
+  if (args[kShow].AsBool(false)) setup.shownMode = args[kOmode].AsString("6");
+
+  return new DeblendS(clip, dclip, interp, setup, env);
 }
 
 }  // namespace

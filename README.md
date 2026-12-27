@@ -35,7 +35,7 @@ DeblendS(fpsnum=24000, fpsden=1001)                             # AviSynth+
 | `fpsnum`, `fpsden` | next common rate below that of the clip, 1 | target rate for `omode="6"`. `fpsden` counts only together with `fpsnum`. A rate above that of the clip or below a fifth of it leaves the clip as it is |
 | `denoise` | 0 (`false`) | 1 (`true`): clean the detection clip with RemoveGrain 2 and 12 |
 | `statsfile` | none | file for the measurements. It is written once the whole clip has been processed and used from then on, also with other values of `omode` 1 to 6, `thresh`, `fpsnum` and a `mode` of the same sign. A file that does not fit the clip is replaced. Both hosts can use the same file |
-| `show` | 0 (`false`) | 1 (`true`): write the decision into the picture |
+| `show` | 0 (`false`) | 1 (`true`): write the decision into the picture, see [Tuning](#tuning) |
 | `opt` | -1 | instruction set, for tests: -1 automatic, 0 C++, 1 SSE2 or NEON, 2 SSE4.1, 3 AVX, 4 AVX2, 5 AVX-512. The result is always the same |
 
 Frames can be requested in any order and are always the same as in a run from the start. With `omode` 1 to 5 and `pp0` to
@@ -48,6 +48,44 @@ AviSynth+: `DeblendS` can be used with `Prefetch` (`MT_NICE_FILTER`).
 
 Frame properties: `DeblendTarget` (source frame), `DeblendUseMec` (mean of it and the next one), `DeblendIsBlend` (the
 shown frame is a blend), `DeblendUsePP` (rebuilt), `DeblendThr`.
+
+## Tuning
+
+`show` writes the decision for every frame into the picture:
+
+| Line | Meaning |
+|---|---|
+| `frame` | the source frame the decision is made for; with `omode="6"` some source frames are dropped |
+| `omode` | the mode |
+| `target` | the source frame that is shown, and its distance from `frame` |
+| `blend` | the shown frame is still a blend |
+| `mec` | the mean of the target and the frame after it is shown |
+| `pp` | the frame was rebuilt |
+| `thr` | the threshold in use |
+
+- **`thresh`**: lower it for animation. Part of the detection is an average over the whole picture. In a drawing most of
+  the picture stands still, which pulls that average down, so that blends are missed although they are easy to see. Live
+  action with movement in the whole picture does not have this problem. Too low a value takes almost everything for a blend.
+- **`bsize`**: leave it at 32 unless that gives a bad result. It shifts the balance between the measurements, it does not
+  raise the sensitivity: larger values find more blends on some clips and fewer on others. A high resolution is no reason
+  to raise it. 48 and 64 are worth a try, only a look at the result decides.
+- **`mode`**: try 4 when 2 misses blends. Use a negative value when the blends are easier to see in the colours than in the
+  brightness.
+- **Noisy or blocky sources**: `denoise` helps against blocks, ringing and moderate grain. For heavy grain pass a clip from a
+  stronger spatial denoiser as `dclip`. The output is never denoised.
+- **`interp`**: motion-compensated frames work for live action and computer graphics with smooth movement. Leave it out for
+  drawn animation, where the motion search is unreliable.
+
+A frame half way between its neighbours for `interp`, in VapourSynth with MVTools:
+
+```python
+pairs = core.std.Interleave([clip[0] + clip[:-1], clip[1:] + clip[-1]])
+sup = core.mv.Super(pairs, pel=2, hpad=16, vpad=16)
+bwd = core.mv.Analyse(sup, isb=True, blksize=16, overlap=8)
+fwd = core.mv.Analyse(sup, isb=False, blksize=16, overlap=8)
+interp = core.mv.FlowInter(pairs, sup, bwd, fwd, time=50)[::2]
+clip = core.deblends.DeblendS(clip, interp=interp, fpsnum=24000, fpsden=1001)
+```
 
 ## Building
 

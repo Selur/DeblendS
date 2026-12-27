@@ -25,6 +25,8 @@ documentation is `README.md`.
   small pictures n+2 .. n+5. Equal to the filter chain of the script in VapourSynth: point positions with the brackets of
   `positions()`, 14 bit weights with the rounding error carried on, 16 bit between the passes, the cheaper pass order
   (`acrossFirst()`), chroma left aligned, cubic (0, 1/2) for other subsamplings, conversion to 8 bit half to even.
+- `overlay.*`: the text of `show`, drawn by the core so that both hosts show the same; the font has only the characters
+  `describe()` uses.
 - `kernels*`, `ops_sse.hpp`, `cpu.cpp`: row loops over the operations `V` of an instruction set (C++, SSE2, SSE4.1, AVX,
   AVX2, AVX-512, NEON), one table per set, chosen at runtime (`opt`). The files are compiled with the flags of their set:
   nothing from the standard library in `kernels_impl.hpp`, or a shared inline function ends up in the program in its

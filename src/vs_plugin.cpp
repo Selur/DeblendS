@@ -18,6 +18,7 @@
 #include "core/decision.hpp"
 #include "core/detection.hpp"
 #include "core/kernels.hpp"
+#include "core/overlay.hpp"
 #include "core/picture.hpp"
 #include "setup.hpp"
 #include "statsfile.hpp"
@@ -183,6 +184,7 @@ struct Deblend {
   double thresh = 0;
   Decimation decimation;
   const Kernels* kernels = nullptr;
+  std::string shownMode;  // omode for the text in the picture, empty = no text
 
   std::string statsPath;  // empty = no file, or already written
   StatsKey statsKey;
@@ -328,6 +330,10 @@ const VSFrame* VS_CC deblendGetFrame(int n, int reason, void* data, void** frame
 
   const Choice c = kept(frameData);
   VSFrame* out = render(c, d, ctx, core, api);
+  if (!d->shownMode.empty()) {
+    const PlaneOut planes[3] = {writePlane(out, 0, api), writePlane(out, 1, api), writePlane(out, 2, api)};
+    drawText(planes, d->picture, describe(source, d->shownMode, c, d->thresh));
+  }
   VSMap* props = api->getFramePropertiesRW(out);
   api->mapSetInt(props, "DeblendTarget", c.target, maReplace);
   api->mapSetInt(props, "DeblendUseMec", c.merge, maReplace);
@@ -429,7 +435,7 @@ void create(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* api) {
   s.thresh = arg.real("thresh", 16.0);
   const int bsize = static_cast<int>(inRange(arg.number("bsize", 32), 8, 256, kBsizeError));
   const bool denoise = inRange(arg.number("denoise", 0), 0, 1, "denoise must be 0 or 1") != 0;
-  const bool show = arg.number("show", 0) != 0;
+  if (arg.number("show", 0) != 0) d->shownMode = omode;
   d->kernels = selectKernels(static_cast<int>(inRange(arg.number("opt", -1), -1, 5, kOptError)));
   need(d->kernels != nullptr, kOptError);
 
@@ -482,23 +488,9 @@ void create(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* api) {
   std::vector<VSFilterDependency> deps = {{d->clip.get(), rpGeneral}, {d->stats.get(), rpGeneral}};
   if (d->interp) deps.push_back({d->interp.get(), rpGeneral});
   const VSVideoInfo vi = d->vi;
-  Node result(api->createVideoFilter2("DeblendS", &vi, deblendGetFrame, deblendFree, fmParallel, deps.data(), static_cast<int>(deps.size()), d.get(), core), api);
+  const Node result(api->createVideoFilter2("DeblendS", &vi, deblendGetFrame, deblendFree, fmParallel, deps.data(), static_cast<int>(deps.size()), d.get(), core), api);
   need(static_cast<bool>(result), "cannot create the filter");
   d.release();
-  if (show) {
-    VSMap* args = api->createMap();
-    api->mapSetNode(args, "clip", result.get(), maAppend);
-    for (const char* prop : {"DeblendTarget", "DeblendUseMec", "DeblendIsBlend", "DeblendUsePP", "DeblendThr"}) {
-      api->mapSetData(args, "props", prop, -1, dtUtf8, maAppend);
-    }
-    VSMap* shown = api->invoke(api->getPluginByID(VSH_TEXT_PLUGIN_ID, core), "FrameProps", args);
-    api->freeMap(args);
-    const char* error = api->mapGetError(shown);
-    const std::string message = error ? error : "";
-    if (!error) result = Node(api->mapGetNode(shown, "clip", 0, nullptr), api);
-    api->freeMap(shown);
-    if (error) throw std::runtime_error(message);
-  }
   api->mapSetNode(out, "clip", result.get(), maAppend);
 }
 

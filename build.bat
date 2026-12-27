@@ -8,7 +8,7 @@ set FLAGS=/nologo /O2 /EHsc /std:c++17 /fp:precise /W4 /MT /DNDEBUG /DDEBLENDS_X
 cl %FLAGS% /arch:AVX /c src\core\kernels_avx.cpp || exit /b 1
 cl %FLAGS% /arch:AVX2 /c src\core\kernels_avx2.cpp || exit /b 1
 cl %FLAGS% /arch:AVX512 /c src\core\kernels_avx512.cpp || exit /b 1
-set CORE=src\core\cadence.cpp src\core\decision.cpp src\core\detection.cpp src\core\picture.cpp src\core\cpu.cpp ^
+set CORE=src\core\cadence.cpp src\core\decision.cpp src\core\detection.cpp src\core\overlay.cpp src\core\picture.cpp src\core\cpu.cpp ^
   src\core\kernels_c.cpp src\core\kernels_sse2.cpp src\core\kernels_sse41.cpp ^
   build\kernels_avx.obj build\kernels_avx2.obj build\kernels_avx512.obj
 cl %FLAGS% /LD test\core_api.cpp %CORE% /Febuild\core_test.dll /link /NOLOGO || exit /b 1

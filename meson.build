@@ -1,7 +1,7 @@
 project('DeblendS', 'cpp',
   default_options : ['buildtype=release', 'b_ndebug=if-release', 'cpp_std=c++17'],
   meson_version : '>=0.64.0',
-  version : '1.0.0'
+  version : '1.1.0'
 )
 
 # Vendored AviSynth+ (3.7.5) and VapourSynth (API 4) headers.
@@ -19,8 +19,8 @@ else
   endif
 endif
 
-core_sources = ['src/core/cadence.cpp', 'src/core/decision.cpp', 'src/core/detection.cpp', 'src/core/picture.cpp',
-  'src/core/cpu.cpp', 'src/core/kernels_c.cpp']
+core_sources = ['src/core/cadence.cpp', 'src/core/decision.cpp', 'src/core/detection.cpp', 'src/core/overlay.cpp',
+  'src/core/picture.cpp', 'src/core/cpu.cpp', 'src/core/kernels_c.cpp']
 
 # Row kernels, selected at runtime (cpu.cpp); every file has the compiler flags of its instruction set.
 simd_libs = []

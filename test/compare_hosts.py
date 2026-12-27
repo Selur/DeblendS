@@ -107,7 +107,7 @@ def compare(args, name, clip):
         read = avs_frames(args.avs2yuv, script, f'{load}{call}, statsfile="{forward(mine)}")\n')[0]
         report(f'{base} file of VapourSynth read in AviSynth+', read != expected or os.stat(mine).st_mtime_ns != stamp)
         shown = avs_frames(args.avs2yuv, script, f'{load}{call}, show=true)\n')[0]
-        report(f'{base} show', len(shown) != len(expected) or shown == expected)
+        report(f'{base} show', shown != vs_frames(core.deblends.DeblendS(source, show=1, **kw)) or any(a == b for a, b in zip(shown, expected)))
         for bad in ('omode="7"', 'mode=5', 'bsize=4', 'opt=9', 'fpsden=0'):
             try:
                 avs_frames(args.avs2yuv, script, f'{load}DeblendS(v, {bad})\n')
