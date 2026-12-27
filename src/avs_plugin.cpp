@@ -65,6 +65,7 @@ class Meter {
     detection_.window(n, first, last);
     const uint8_t* pictures[Detection::kWindow] = {};
     small_.erase(small_.begin(), small_.lower_bound(first));
+    small_.erase(small_.upper_bound(last), small_.end());
     for (int k = first; k <= last; ++k) {
       auto found = small_.find(k);
       if (found == small_.end()) {
@@ -111,7 +112,7 @@ class DeblendS : public GenericVideoFilter {
     if (!setup_.statsPath.empty()) {
       std::vector<FrameStats> saved;
       if (readStats(setup_.statsPath, setup_.statsKey, saved) && fits(saved, env)) {
-        for (const FrameStats& s : saved) timeline_.push(s);
+        for (int k = 0; k < frames_; ++k) timeline_.store(k, saved[static_cast<size_t>(k)]);
         setup_.statsPath.clear();
       }
       meter_.forget();
@@ -163,18 +164,23 @@ class DeblendS : public GenericVideoFilter {
   Choice choose(int n, bool last, IScriptEnvironment* env) {
     Choice c;
     const std::lock_guard<std::mutex> lock(mutex_);
-    const int until = last && !setup_.statsPath.empty() ? frames_ : 0;
-    while (!timeline_.resolve(n, c) || timeline_.known() < until) {
-      const FrameStats s = meter_.measure(timeline_.known(), env);
-      timeline_.push(s);
-      if (setup_.statsPath.empty()) continue;
-      collected_.push_back(s);
-      if (timeline_.known() < frames_) continue;
-      const bool written = writeStats(setup_.statsPath, setup_.statsKey, collected_);
+    int first = 0, end = 0;
+    const auto measure = [&]() {
+      for (int k = first; k <= end; ++k) {
+        if (!timeline_.has(k)) timeline_.store(k, meter_.measure(k, env));
+      }
+    };
+    while (!timeline_.resolve(n, c, first, end)) measure();
+    if (setup_.statsPath.empty()) return c;
+    if (last && timeline_.missing() <= kFinish) {
+      first = 0;
+      end = frames_ - 1;
+      measure();
+    }
+    if (timeline_.missing() == 0) {
       const std::string path = setup_.statsPath;
       setup_.statsPath.clear();
-      collected_ = {};
-      if (!written) env->ThrowError("DeblendS: cannot write the statistics file %s", path.c_str());
+      if (!writeStats(path, setup_.statsKey, timeline_.stats())) env->ThrowError("DeblendS: cannot write the statistics file %s", path.c_str());
     }
     return c;
   }
@@ -215,7 +221,6 @@ class DeblendS : public GenericVideoFilter {
   std::mutex mutex_;  // guards everything below
   Meter meter_;
   Timeline timeline_;
-  std::vector<FrameStats> collected_;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------

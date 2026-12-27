@@ -9,50 +9,68 @@
 
 namespace deblends {
 
-Decider::Decider(const Settings& settings) : s_(settings), thr_(std::fabs(settings.thresh) + 0.01) {}
-
 void Decider::shift(double (&history)[kHistory], double value, int size, bool first) {
   for (int i = 0; i + 1 < size; ++i) history[i] = first ? value : history[i + 1];
   history[size - 1] = value;
 }
 
-Decision Decider::next(const FrameStats& stats) {
+namespace {
+
+// Distance of frame n from the middle of its place in the cadence.
+int64_t cadenceOffset(int64_t n, int64_t numr, int64_t denm) { return ((n % denm) * numr * 2 + denm + numr) % (2 * denm) - denm; }
+
+}  // namespace
+
+bool Decider::anchored(int64_t n) const {
+  const int64_t cfo = cadenceOffset(n, s_.cadence.numr, s_.cadence.denm);
+  return -s_.cadence.numr < cfo && cfo <= s_.cadence.numr;
+}
+
+void Decider::push(const FrameStats& stats) {
+  const bool first = !filled_;
+  filled_ = true;
+  ++n_;
+  shift(d_, stats.diffMax + kMagicOffset, 8, first);
+  shift(m_, !s_.pp && s_.omode == 6 ? stats.motion : 1.0, 8, first);
+  double bv = 128.0 - stats.blendMin;
+  if (bv < 1.0) bv = 0.125;
+  double cv = stats.blendMax - 128.0;
+  if (cv < 1.0) cv = 0.125;
+  shift(b_, s_.pp ? bv - cv : bv, 7, first);
+  shift(c_, cv, 7, first);
+}
+
+Decision Decider::step(Position& p, Branches* branches, const bool* repeat) const {
   const int64_t numr = s_.cadence.numr;
   const int64_t denm = s_.cadence.denm;
   const double frfac = s_.cadence.frfac;
   const double thr = thr_;
   const int mode = std::abs(s_.mode);
   const bool pp = s_.pp;
-  const int64_t n = n_++;
-  const bool first = n == 0;
+  const int64_t n = n_ - 1;
+  double offs = p.offs;
+  Branches took;
 
-  const int64_t cfo = ((n % denm) * numr * 2 + denm + numr) % (2 * denm) - denm;
+  const int64_t cfo = cadenceOffset(n, numr, denm);
   const bool bfo = -numr < cfo && cfo <= numr;
   const auto cfoD = static_cast<double>(cfo);
   const auto numrD = static_cast<double>(numr);
   const auto denmD = static_cast<double>(denm);
 
   if (bfo) {
-    if (offs_ <= -4 * numrD) {
-      offs_ += 2 * denmD;
-    } else if (offs_ >= 4 * numrD) {
-      offs_ -= 2 * denmD;
+    if (offs <= -4 * numrD) {
+      offs += 2 * denmD;
+      took.wrap = 1;
+    } else if (offs >= 4 * numrD) {
+      offs -= 2 * denmD;
+      took.wrap = 2;
     }
   }
 
-  int64_t pos = frfac == 1 ? 0 : bfo ? -roundAway((cfoD + offs_) / (2 * numrD)) : lpos_;
-  double cof = cfoD + offs_ + 2 * numrD * static_cast<double>(pos);
-  ldet_ = n + pos == ldet_ ? -1 : n + pos;
-
-  // histories
-  shift(d_, stats.diffMax + kMagicOffset, 8, first);
-  shift(m_, !pp && s_.omode == 6 ? stats.motion : 1.0, 8, first);
-  double bv = 128.0 - stats.blendMin;
-  if (bv < 1.0) bv = 0.125;
-  double cv = stats.blendMax - 128.0;
-  if (cv < 1.0) cv = 0.125;
-  shift(b_, pp ? bv - cv : bv, 7, first);
-  shift(c_, cv, 7, first);
+  int64_t pos = frfac == 1 ? 0 : bfo ? -roundAway((cfoD + offs) / (2 * numrD)) : p.lpos;
+  took.pos = pos;
+  double cof = cfoD + offs + 2 * numrD * static_cast<double>(pos);
+  p.ldet = (repeat ? *repeat : n + pos == p.ldet) ? -1 : n + pos;
 
   const double d43 = d_[0], d32 = d_[1], d21 = d_[2], d10 = d_[3], d01 = d_[4], d12 = d_[5], d23 = d_[6], d34 = d_[7];
   const double bp3 = b_[0], bp2 = b_[1], bp1 = b_[2], bn0 = b_[3], bn1 = b_[4], bn2 = b_[5];
@@ -89,25 +107,34 @@ Decision Decider::next(const FrameStats& stats) {
 
   // offset
   double odm = blend ? denmD : clear ? 0.0 : highd ? denmD - numrD : lowd ? 2 * denmD - numrD : cof;
-  odm += static_cast<double>(roundAway((cof - odm) / (2 * denmD)) * 2 * denm);
+  took.turns = roundAway((cof - odm) / (2 * denmD));
+  odm += static_cast<double>(took.turns * 2 * denm);
   double odr = blend ? denmD - numrD : clear || highd ? numrD : frfac < 0.5 ? 2 * numrD : 2 * (denmD - numrD);
   odr *= 0.9;
 
-  if (ldet_ >= 0) {
+  if (p.ldet >= 0) {
     if (cof > odm + odr) {
-      cof = cof - offs_ - odm - odr > denmD && res ? odm + 2 * denmD - odr : odm + odr;
+      const bool turn = cof - offs - odm - odr > denmD && res;
+      took.limit = turn ? 1 : 2;
+      cof = turn ? odm + 2 * denmD - odr : odm + odr;
     } else if (cof < odm - odr) {
-      cof = offs_ > denmD && res ? odm - 2 * denmD + odr : odm - odr;
-    } else if (offs_ < -1.15 * denmD && res) {
+      const bool turn = offs > denmD && res;
+      took.limit = turn ? 3 : 4;
+      cof = turn ? odm - 2 * denmD + odr : odm - odr;
+    } else if (offs < -1.15 * denmD && res) {
+      took.limit = 5;
       cof += 2 * denmD;
-    } else if (offs_ > 1.25 * denmD && res) {
+    } else if (offs > 1.25 * denmD && res) {
+      took.limit = 6;
       cof -= 2 * denmD;
     }
   }
 
-  offs_ = frfac == 1 ? 0.0 : cof - cfoD - 2 * numrD * static_cast<double>(pos);
-  lpos_ = pos;
-  int64_t opos = frfac == 1 ? 0 : -roundAway((cfoD + offs_ + (bfo && offs_ <= -4 * numrD ? denmD : 0.0)) / (2 * numrD));
+  offs = frfac == 1 ? 0.0 : cof - cfoD - 2 * numrD * static_cast<double>(pos);
+  p.offs = offs;
+  p.lpos = pos;
+  if (branches) *branches = took;
+  int64_t opos = frfac == 1 ? 0 : -roundAway((cfoD + offs + (bfo && offs <= -4 * numrD ? denmD : 0.0)) / (2 * numrD));
   pos = std::min<int64_t>(std::max<int64_t>(opos, -2), 2);
 
   // output frame: resync, duplicates
@@ -119,7 +146,7 @@ Decision Decider::next(const FrameStats& stats) {
 
   int dup = 0;
   if (opos == pos && mode >= 2 && mode != 3) {
-    const bool there = pos == lpos_;
+    const bool there = pos == p.lpos;
     if ((dcn * 5 < dbc && dnn * 5 < dbc && (dcn < 1.25 * thr || (bn < bc && there))) ||
         ((dcn * dcn < dbc || dcn * 5 < dbc) && bn < bc && there && dnn < 0.9 * dbc) || (dnn * 9 < dbc && dcn * 3 < dbc)) {
       dup = 1;
@@ -178,11 +205,161 @@ Decision Decider::next(const FrameStats& stats) {
   return out;
 }
 
-bool Timeline::resolve(int n, Choice& choice) const {
-  if (n >= known()) return false;
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Positions offs = low..high with the same lpos and ldet.
+struct Span {
+  double low;
+  double high;
+  int64_t lpos;
+  int64_t ldet;
+};
+
+// Moves the positions of a span one frame on; cut where the ends take different branches.
+void advance(const Decider& d, const Span& span, const bool* repeat, std::vector<Span>& out) {
+  Position a{span.low, span.lpos, span.ldet}, b{span.high, span.lpos, span.ldet};
+  Branches ba, bb;
+  d.step(a, &ba, repeat);
+  d.step(b, &bb, repeat);
+  if (ba == bb && a.ldet == b.ldet) {
+    out.push_back({std::min(a.offs, b.offs), std::max(a.offs, b.offs), a.lpos, a.ldet});
+    return;
+  }
+  if (std::nextafter(span.low, span.high) < span.high) {
+    const double middle = span.low + (span.high - span.low) / 2;
+    advance(d, {span.low, middle, span.lpos, span.ldet}, repeat, out);
+    advance(d, {std::nextafter(middle, span.high), span.high, span.lpos, span.ldet}, repeat, out);
+    return;
+  }
+  out.push_back({a.offs, a.offs, a.lpos, a.ldet});
+  out.push_back({b.offs, b.offs, b.lpos, b.ldet});
+}
+
+// Joins spans that touch.
+void join(std::vector<Span>& spans) {
+  std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) {
+    return a.lpos != b.lpos ? a.lpos < b.lpos : a.ldet != b.ldet ? a.ldet < b.ldet : a.low < b.low;
+  });
+  size_t kept = 0;
+  for (const Span& s : spans) {
+    if (kept && spans[kept - 1].lpos == s.lpos && spans[kept - 1].ldet == s.ldet && s.low <= spans[kept - 1].high) {
+      spans[kept - 1].high = std::max(spans[kept - 1].high, s.high);
+    } else {
+      spans[kept++] = s;
+    }
+  }
+  spans.resize(kept);
+}
+
+}  // namespace
+
+Timeline::Timeline(const Settings& settings, int frames)
+    : s_(settings),
+      frames_(frames),
+      cadence_(settings.cadence.frfac != 1),
+      stats_(static_cast<size_t>(frames)),
+      have_(static_cast<size_t>(frames)),
+      decisions_(static_cast<size_t>(frames)),
+      decided_(static_cast<size_t>(frames)) {
+  runs_.emplace(0, Decider(settings));
+}
+
+void Timeline::store(int n, const FrameStats& stats) {
+  const auto i = static_cast<size_t>(n);
+  if (have_[i]) return;
+  stats_[i] = stats;
+  have_[i] = 1;
+  ++stored_;
+}
+
+void Timeline::record(int n, const Decision& d) {
+  decisions_[static_cast<size_t>(n)] = d;
+  decided_[static_cast<size_t>(n)] = 1;
+}
+
+// The first missing statistics within from..to, as a block.
+bool Timeline::lacking(int from, int to, int& first, int& last) const {
+  first = from;
+  while (first <= to && has(first)) ++first;
+  if (first > to) return false;
+  last = std::min(to, first + kBlock - 1);
+  return true;
+}
+
+// Runs from..to-1 with every possible position; the decider that goes on with frame `to` when a single one is left.
+bool Timeline::meet(int from, int to, std::unique_ptr<Decider>& decider) const {
+  Decider d(s_, from - Decider::kHistory);
+  for (int n = from - Decider::kHistory; n < from; ++n) d.push(stats_[static_cast<size_t>(n)]);
+  // offs is turned back by 2 denm beyond 4 numr, so it stays far within this range
+  const double reach = 16.0 * static_cast<double>(s_.cadence.denm);
+  std::vector<Span> spans{{-reach, reach, 0, 0}}, moved;
+  for (int n = from; n < to; ++n) {
+    d.push(stats_[static_cast<size_t>(n)]);
+    moved.clear();
+    if (n == from) {
+      // whether the frame before had detected the same one is unknown as well
+      const bool yes = true, no = false;
+      advance(d, spans[0], &yes, moved);
+      advance(d, spans[0], &no, moved);
+    } else {
+      for (const Span& s : spans) advance(d, s, nullptr, moved);
+    }
+    join(moved);
+    spans.swap(moved);
+    if (spans.size() == 1 && spans[0].low == spans[0].high) {
+      d.setPosition({spans[0].low, spans[0].lpos, spans[0].ldet});
+      decider = std::make_unique<Decider>(d);
+      return true;
+    }
+  }
+  return false;
+}
+
+// Makes the decision of frame n known.
+bool Timeline::decide(int n, int& first, int& last) {
+  if (decided_[static_cast<size_t>(n)]) return true;
+  if (!cadence_) {
+    const int from = std::max(0, n - Decider::kHistory);
+    if (lacking(from, n, first, last)) return false;
+    Decider d(s_, from);
+    for (int k = from; k < n; ++k) d.next(stats_[static_cast<size_t>(k)]);
+    record(n, d.next(stats_[static_cast<size_t>(n)]));
+    return true;
+  }
+
+  auto run = std::prev(runs_.upper_bound(n));
+  if (n - run->first > kNear && missing()) {
+    for (int length = failedFor_ == n ? failedLength_ * 2 : kFirstRunUp; length <= kLastRunUp; length *= 2) {
+      const Decider& any = run->second;
+      int from = n - length;
+      while (from > run->first && !any.anchored(from)) --from;
+      if (from - Decider::kHistory <= run->first) break;  // continuing the run before is shorter
+      if (lacking(from - Decider::kHistory, n - 1, first, last)) return false;
+      std::unique_ptr<Decider> d;
+      if (meet(from, n, d)) {
+        run = runs_.emplace(static_cast<int>(d->frame()), *d).first;
+        break;
+      }
+      failedFor_ = n;
+      failedLength_ = length;
+    }
+  }
+
+  if (lacking(run->first, std::min(n + kAhead, frames_ - 1), first, last) && first <= n) return false;
+  Decider d = run->second;
+  runs_.erase(run);
+  for (auto k = static_cast<int>(d.frame()); k <= n; ++k) record(k, d.next(stats_[static_cast<size_t>(k)]));
+  runs_.insert_or_assign(n + 1, d);
+  return true;
+}
+
+bool Timeline::resolve(int n, Choice& choice, int& first, int& last) {
+  if (!decide(n, first, last)) return false;
   const Decision& d = decisions_[static_cast<size_t>(n)];
   const int target = std::max(0, std::min(d.target, frames_ - 1));
-  if (target >= known()) return false;
+  if (!decide(target, first, last)) return false;
   choice = {target, d.merge, decisions_[static_cast<size_t>(target)].blend, d.rebuild};
   return true;
 }

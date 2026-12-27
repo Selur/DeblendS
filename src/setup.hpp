@@ -11,6 +11,7 @@
 namespace deblends {
 
 constexpr int kMinFrames = 5;
+constexpr int kFinish = 32;  // statistics the last frame of the output adds at most to complete the file
 constexpr int kProbes = 5;  // frames measured again before a statistics file is used
 
 constexpr char kOmodeError[] = "omode must be \"1\" to \"6\" or \"pp0\" to \"pp3\"";

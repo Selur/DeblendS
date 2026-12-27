@@ -8,8 +8,13 @@ documentation is `README.md`.
 
 - `cadence.*`: ratio `numr`/`denm` of the cadence detection, default target rate, decimation (kept frames as `ChangeFPS`:
   half to even; everything else rounds half away from zero).
-- `decision.*`: `Decider` is the state machine of srestore 2.7e, one call per frame, strictly in order. `Timeline` keeps
-  all decisions; `resolve(n)` also needs the decision of the chosen frame, which can lie a few frames ahead. Keep the
+- `decision.*`: `Decider` is the state machine of srestore 2.7e. `push()` takes in the statistics, `step()` decides from a
+  `Position` (`offs`, `lpos`, `ldet`), the only thing that is carried on apart from the last 8 frames. `Timeline` gives the
+  decisions in any order, always those of a run from frame 0, and says which statistics it needs. `resolve(n)` also needs
+  the decision of the chosen frame, which can lie a few frames ahead.
+- Start in the middle (`Timeline::meet()`): ranges of all possible positions are moved on and cut where the ends take
+  different `Branches`; the run-up is over when one single value is left. This holds because every branch condition is
+  monotonic in `offs`: keep it that way, add new branches to `Branches`, and run `test_core.py --only jumps`. Keep the
   order of the double products: one borderline case decided differently shifts the cadence of everything after it.
 - `picture.*`: statistics, merge, rebuilding (`pp0`-`pp3`), RemoveGrain 2 + 12. Integer results equal the filters of the
   script: `std.Convolution` repeats edges and rounds half to even, RemoveGrain mirrors at the border,
@@ -29,8 +34,8 @@ documentation is `README.md`.
 
 - Internal nodes: `DeblendSSmall` holds the small picture of a frame, `DeblendSStats` packs its numbers into a frame of
   `sizeof(FrameStats)` bytes; both are calculated in parallel and cached by the core.
-- `deblendGetFrame()`: `advance()` requests missing statistics in blocks (`kScanBlock`), `collect()` feeds them to the
-  `Timeline` in order under the mutex, then only the pictures that are shown are requested. Requesting again in
+- `deblendGetFrame()`: `advance()` requests the statistics the `Timeline` asks for, `collect()` stores them
+  under the mutex, then only the pictures that are shown are requested. Requesting again in
   `arAllFramesReady` is how `std.FrameEval` works, too.
 - `src/statsfile.*`: written when the last statistics have arrived; `fits()` measures five frames again before use.
 

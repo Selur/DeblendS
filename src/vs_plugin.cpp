@@ -2,7 +2,7 @@
 // VapourSynth interface (API 4): deblends.DeblendS.
 //
 // Internal nodes reduce every frame to a small picture and pack its statistics into a tiny frame, so the core calculates
-// them for many frames in parallel and caches them. The output filter feeds them to the decision logic strictly in order and then requests only the pictures it shows.
+// them for many frames in parallel and caches them. The them for many frames in parallel and caches them. The output filter
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -27,8 +27,6 @@ using namespace deblends;
 
 namespace {
 
-constexpr int kLookAhead = 8;   // decisions fetched beyond the wanted frame, the shown frame can lie a little ahead
-constexpr int kScanBlock = 256;  // statistics requested at once while catching up
 
 // Owned node reference.
 class Node {
@@ -191,7 +189,6 @@ struct Deblend {
 
   mutable std::mutex mutex;  // guards everything below
   std::unique_ptr<Timeline> timeline;
-  std::vector<FrameStats> collected;  // only with a statistics file to write
 };
 
 // What a frame request is waiting for, kept in frameData.
@@ -222,48 +219,53 @@ void requestPictures(const Choice& c, const Deblend* d, VSFrameContext* ctx, con
   }
 }
 
-// Requests either the pictures for source frame n or the next statistics that are missing for its decision.
-void advance(int n, Deblend* d, void** frameData, VSFrameContext* ctx, const VSAPI* api) {
+// Requests either the pictures for source frame n or the next statistics that are missing for its decision. finish: for the
+// last frame of the output, also the few statistics after it that only the statistics file needs.
+void advance(int n, bool finish, Deblend* d, void** frameData, VSFrameContext* ctx, const VSAPI* api) {
   Choice choice;
-  int first = 0;
-  bool ready = false;
+  std::vector<int> wanted;
   {
     const std::lock_guard<std::mutex> lock(d->mutex);
-    ready = d->timeline->resolve(n, choice);
-    first = d->timeline->known();
+    int first = 0, last = 0;
+    bool ready = d->timeline->resolve(n, choice, first, last);
+    if (ready && finish && !d->statsPath.empty() && d->timeline->missing() > 0 && d->timeline->missing() <= kFinish) {
+      ready = false;
+      first = 0;
+      last = d->frames - 1;
+    }
+    if (!ready) {
+      for (int k = first; k <= last; ++k) {
+        if (!d->timeline->has(k)) wanted.push_back(k);
+      }
+    }
   }
-  if (ready) {
+  if (wanted.empty()) {
     keep(frameData, choice);
     requestPictures(choice, d, ctx, api);
     return;
   }
-  const int last = std::min({std::max(n, first) + kLookAhead, first + kScanBlock, d->frames - 1});
+  // the ones that arrive are looked up again in this range
   frameData[0] = reinterpret_cast<void*>(static_cast<intptr_t>(kCollect));
-  frameData[1] = reinterpret_cast<void*>(static_cast<intptr_t>(first));
-  frameData[2] = reinterpret_cast<void*>(static_cast<intptr_t>(last));
-  for (int k = first; k <= last; ++k) api->requestFrameFilter(k, d->stats.get(), ctx);
+  frameData[1] = new std::vector<int>(std::move(wanted));
+  for (const int k : *static_cast<std::vector<int>*>(frameData[1])) api->requestFrameFilter(k, d->stats.get(), ctx);
 }
 
-// Hands the statistics that arrived to the decision logic, as far as no other request has done so already.
+// Hands the statistics that arrived to the decision logic.
 void collect(Deblend* d, void** frameData, VSFrameContext* ctx, VSCore* core, const VSAPI* api) {
-  const auto last = static_cast<int>(reinterpret_cast<intptr_t>(frameData[2]));
-  std::vector<FrameStats> finished;
+  const std::unique_ptr<std::vector<int>> wanted(static_cast<std::vector<int>*>(frameData[1]));
+  frameData[1] = nullptr;
   std::string path;
   {
     const std::lock_guard<std::mutex> lock(d->mutex);
-    for (int k = d->timeline->known(); k <= last; ++k) {
+    for (const int k : *wanted) {
       const VSFrame* f = api->getFrameFilter(k, d->stats.get(), ctx);
-      const FrameStats s = unpack(f, api);
+      d->timeline->store(k, unpack(f, api));
       api->freeFrame(f);
-      d->timeline->push(s);
-      if (!d->statsPath.empty()) d->collected.push_back(s);
     }
-    if (!d->statsPath.empty() && d->timeline->known() == d->frames) {
-      path.swap(d->statsPath);
-      finished.swap(d->collected);
-    }
+    if (d->timeline->missing() == 0) path.swap(d->statsPath);
   }
-  if (!path.empty() && !writeStats(path, d->statsKey, finished)) {
+  // complete, so nothing changes the statistics any more
+  if (!path.empty() && !writeStats(path, d->statsKey, d->timeline->stats())) {
     api->logMessage(mtWarning, ("DeblendS: cannot write the statistics file " + path).c_str(), core);
   }
 }
@@ -308,14 +310,19 @@ VSFrame* render(const Choice& c, const Deblend* d, VSFrameContext* ctx, VSCore* 
 const VSFrame* VS_CC deblendGetFrame(int n, int reason, void* data, void** frameData, VSFrameContext* ctx, VSCore* core, const VSAPI* api) {
   auto* d = static_cast<Deblend*>(data);
   const int source = d->decimation.source(n);
+  const bool finish = n == d->vi.numFrames - 1;
   if (reason == arInitial) {
-    advance(source, d, frameData, ctx, api);
+    advance(source, finish, d, frameData, ctx, api);
     return nullptr;
+  }
+  if (reason == arError && reinterpret_cast<intptr_t>(frameData[0]) == kCollect) {
+    delete static_cast<std::vector<int>*>(frameData[1]);
+    frameData[1] = nullptr;
   }
   if (reason != arAllFramesReady) return nullptr;
   if (reinterpret_cast<intptr_t>(frameData[0]) == kCollect) {
     collect(d, frameData, ctx, core, api);
-    advance(source, d, frameData, ctx, api);
+    advance(source, finish, d, frameData, ctx, api);
     return nullptr;
   }
 
@@ -467,7 +474,7 @@ void create(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* api) {
                    v.format.bitsPerSample, v.format.subSamplingW, v.format.subSamplingH, core)), bsize, s.mode < 0, s.pp, denoise};
     std::vector<FrameStats> saved;
     if (readStats(d->statsPath, d->statsKey, saved) && fits(d->stats, saved, motion, api)) {
-      for (const FrameStats& f : saved) d->timeline->push(f);
+      for (int k = 0; k < d->frames; ++k) d->timeline->store(k, saved[static_cast<size_t>(k)]);
       d->statsPath.clear();
     }
   }

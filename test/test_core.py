@@ -2,7 +2,7 @@
 
     python test_core.py --lib build/core_test.dll --scripts DIR --plugins DLL... [--reference DIR] [--only PART...]
 
-Everything is expected to be identical. Parts: reference, decisions, cadence, pictures, small.
+Everything is expected to be identical. Parts: reference, decisions, jumps, cadence, pictures, small.
 """
 import argparse
 import ctypes
@@ -39,6 +39,8 @@ def load(path):
     lib.t_denoise.argtypes = [c_void] * 2 + [ctypes.c_ssize_t, c_int, c_int, c_int]
     lib.t_rebuild.argtypes = [c_int] * 6 + [c_void, c_void]
     lib.t_kernels.restype = ctypes.c_char_p
+    lib.t_jump.argtypes = [c_void, c_int, c_i64, c_i64, c_double, c_int, c_int, c_int, c_double, c_void, c_int, c_void, c_void, c_void]
+    lib.t_jump.restype = None
     return lib
 
 
@@ -126,6 +128,61 @@ def test_decisions(lib, script):
             first = next((i for i, (a, b) in enumerate(zip(got, expected)) if a != b), len(got))
             wrong.append(f'{omode}/{mode}/{thresh} {fps} -> {target:.3f} frame {first}')
     report('decisions on random statistics', len(wrong), used, f'({outside} runs outside of the window skipped) ' + '; '.join(wrong[:3]))
+
+
+def jump(lib, stats, fps, target, omode, mode, thresh, order):
+    stats = numpy.ascontiguousarray(stats, numpy.float64)
+    order = numpy.asarray(order, numpy.int32)
+    out, needed, reach = numpy.zeros((len(order), 4), numpy.int32), numpy.zeros(len(order), numpy.int32), c_double()
+    pp = isinstance(omode, str)
+    lib.t_jump(stats.ctypes.data, len(stats), fps[0], fps[1], target, 0 if pp else omode, int(pp), mode, thresh, order.ctypes.data, len(order),
+               out.ctypes.data, needed.ctypes.data, ctypes.byref(reach))
+    return out, needed, reach.value
+
+
+def long_statistics(rng, frames):
+    """Stretches of a blend rhythm, noise and still pictures, as a long clip has them."""
+    rows = []
+    while len(rows) < frames:
+        kind, length = rng.choice(['rhythm', 'rhythm', 'rhythm', 'noise', 'still', 'faint']), rng.choice([20, 60, 200, 700])
+        cycle, phase, top = rng.choice([2, 3, 4, 5]), rng.randrange(5), rng.choice([15, 40, 100])
+        for n in range(length):
+            if kind == 'still':
+                rows.append([128, 128, 0, 1 / 64])
+            elif kind == 'noise':
+                rows.append([128 - rng.randint(0, top), 128 + rng.randint(0, top), rng.randint(0, 2 * top), rng.random() * top / 2 + 1 / 64])
+            else:
+                blend = (n + phase) % cycle == 0
+                low, high = (top, top // 6) if blend else (top // 8, top)
+                if kind == 'faint':
+                    low, high = low // 6, high // 6
+                rows.append([128 - low - rng.randint(0, 3), min(255, 128 + high + rng.randint(0, 3)), top + rng.randint(0, 9), (3 if blend else 7) + rng.random() + 1 / 64])
+    return numpy.array(rows[:frames], numpy.float64)
+
+
+def test_jumps(lib, script):
+    """Decisions in any order equal those of a run from frame 0 on."""
+    rng, wrong, total, most, shares = random.Random(11), [], 0, 0.0, []
+    for run in range(400):
+        frames = rng.choice([700, 3000, 12000])
+        stats = long_statistics(rng, frames)
+        omode, mode, thresh = rng.choice([6, 6, 6, 6, 6, 1, 3, 5, 'pp0']), rng.randint(-4, 4), rng.choice([4, 8, 16, 16, 32])
+        fps = rng.choice(RATES)
+        target = rng.choice([24000 / 1001, 24.0, 25.0, 12.0, 15.0, 30000 / 1001, 18.7])
+        full = decide(lib, stats, fps, target, omode, mode, thresh)
+        order = [rng.randrange(frames) for _ in range(40)]
+        for start in rng.sample(range(frames - 60), 3):  # playing on after a jump
+            order += range(start, start + 50)
+        got, needed, reach = jump(lib, stats, fps, target, omode, mode, thresh, order)
+        most = max(most, reach)
+        total += len(order)
+        bad = [n for n, g in zip(order, got.tolist()) if g != full[n].tolist()]
+        if bad:
+            wrong.append(f'run {run} {omode}/{mode}/{thresh} {fps} -> {target:.3f} frames {bad[:3]} of {frames}')
+        if omode == 6 and frames == 12000:
+            shares.append(needed[0] / (order[0] + 1))
+    shares.sort()
+    report('jumps on long random statistics', len(wrong), total, f'(largest offs {most:.1f} denm; first jump measured {shares[len(shares) // 2]:.0%} of the frames before it, median) ' + '; '.join(wrong[:3]))
 
 
 def test_cadence(lib, script):
@@ -242,7 +299,7 @@ def main():
     parser.add_argument('--plugins', nargs='*', default=[])
     parser.add_argument('--reference', help='folder written by reference.py')
     parser.add_argument('--opt', type=int, help='only this instruction set')
-    parser.add_argument('--only', nargs='*', default=['reference', 'decisions', 'cadence', 'pictures', 'small'])
+    parser.add_argument('--only', nargs='*', default=['reference', 'decisions', 'jumps', 'cadence', 'pictures', 'small'])
     args = parser.parse_args()
     for plugin in args.plugins:
         core.std.LoadPlugin(os.path.abspath(plugin))
@@ -251,7 +308,7 @@ def main():
     lib = load(args.lib)
     if 'reference' in args.only and args.reference:
         test_reference(lib, deblendS, args.reference)
-    for name, test in (('decisions', test_decisions), ('cadence', test_cadence)):
+    for name, test in (('decisions', test_decisions), ('jumps', test_jumps), ('cadence', test_cadence)):
         if name in args.only:
             test(lib, deblendS)
     for opt in (range(6) if args.opt is None else [args.opt]) if {'pictures', 'small'} & set(args.only) else []:
