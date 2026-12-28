@@ -61,10 +61,18 @@ else
   install_dir = join_paths(get_option('prefix'), get_option('libdir'), 'vapoursynth')
 endif
 
-shared_module('DeblendS', core_sources + ['src/avs_plugin.cpp', 'src/statsfile.cpp', 'src/vs_plugin.cpp'],
+# Compiled once for the plugin and the two test targets.
+core = static_library('core', core_sources,
+  include_directories : incs,
+  link_with : simd_libs,
+  gnu_symbol_visibility : 'hidden',
+  pic : true
+)
+
+shared_module('DeblendS', ['src/avs_plugin.cpp', 'src/statsfile.cpp', 'src/vs_plugin.cpp'],
   include_directories : [incs, api],
   dependencies : dependency('threads'),
-  link_with : simd_libs,
+  link_with : core,
   install : true,
   install_dir : install_dir,
   gnu_symbol_visibility : 'hidden',
@@ -72,16 +80,16 @@ shared_module('DeblendS', core_sources + ['src/avs_plugin.cpp', 'src/statsfile.c
 )
 
 # C interface to the core for test/test_core.py: meson compile -C build core_test
-shared_library('core_test', core_sources + ['test/core_api.cpp'],
+shared_library('core_test', ['test/core_api.cpp'],
   include_directories : incs,
-  link_with : simd_libs,
+  link_with : core,
   gnu_symbol_visibility : 'hidden',
   build_by_default : false
 )
 
 # Every instruction set against plain C++: meson test -C build
-test('kernels', executable('kernels_test', ['test/kernels_test.cpp'] + core_sources,
+test('kernels', executable('kernels_test', ['test/kernels_test.cpp'],
   include_directories : incs,
-  link_with : simd_libs,
+  link_with : core,
   build_by_default : false
 ))

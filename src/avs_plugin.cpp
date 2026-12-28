@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <limits>
 #include <map>
 #include <memory>
@@ -303,7 +304,12 @@ AVSValue __cdecl create(AVSValue args, void*, IScriptEnvironment* env) {
 
   if (args[kShow].AsBool(false)) setup.shownMode = args[kOmode].AsString("6");
 
-  return new DeblendS(clip, dclip, interp, setup, env);
+  try {
+    return new DeblendS(clip, dclip, interp, setup, env);
+  } catch (const std::exception& e) {
+    env->ThrowError("DeblendS: %s", e.what());
+  }
+  return AVSValue();
 }
 
 }  // namespace

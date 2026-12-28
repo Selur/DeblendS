@@ -41,7 +41,8 @@ documentation is `README.md`.
   under the mutex, then only the pictures that are shown are requested. Requesting again in
   `arAllFramesReady` is how `std.FrameEval` works, too.
 - `src/statsfile.*`: written when the last statistics have arrived; `fits()` measures five frames again before use. A path that cannot
-  be written is an error at creation (`canWriteStats()`); a failure later only warns.
+  be written is an error at creation (`canWriteStats()`); a failure later only warns. On
+  Windows the path is read as UTF-8, else in the code page of the system (scripts of AviSynth+).
 
 ## AviSynth+ (`src/avs_plugin.cpp`)
 
@@ -59,7 +60,8 @@ documentation is `README.md`.
 
 ## Build and tests
 
-- `build.bat`: MSVC, `build\DeblendS.dll` and `build\core_test.dll`. Always `/fp:precise`, elsewhere `-ffp-contract=off`.
+- `build.bat`: MSVC, `build\DeblendS.dll` and `build\core_test.dll`; the core is compiled once (`core.lib`, in Meson the
+  static library `core`). Always `/fp:precise`, elsewhere `-ffp-contract=off`.
 - Meson for all systems; `pyproject.toml` builds the wheel. `.github/workflows/build.yml` builds and tests Windows x64,
   Linux x86_64 and macOS arm64 and publishes a release for `v*` tags. The version is in `meson.build` and
   `src/version.hpp`; never raise it or tag on your own initiative.

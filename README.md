@@ -6,6 +6,16 @@ blends and shows clear frames instead.
 
 Both hosts use the same file and decide alike.
 
+## Installation
+
+The [releases](https://github.com/Selur/DeblendS/releases) have builds for Windows x64, Linux x86_64 (glibc 2.28 or newer)
+and macOS arm64 (11 or newer). On x86 the plugin runs on any 64 bit processor and uses up to AVX-512 where it is there.
+
+| File | For | How |
+|---|---|---|
+| `DeblendS-<version>-<system>.zip` | AviSynth+, or VapourSynth installed by hand | copy `DeblendS.dll` (`libDeblendS.so`, `libDeblendS.dylib`) into the plugin folder that is loaded automatically, or load it with `LoadPlugin` |
+| `vapoursynth_deblends-<version>-...whl` | VapourSynth from PyPI | `pip install <file>`: the plugin goes into `vapoursynth/plugins` of the Python package and is loaded automatically |
+
 ```python
 # VapourSynth
 core.deblends.DeblendS(clip clip[, clip dclip, clip interp, string omode="6", int mode=2, float thresh=16.0, int bsize=32,
@@ -86,6 +96,23 @@ fwd = core.mv.Analyse(sup, isb=False, blksize=16, overlap=8)
 interp = core.mv.FlowInter(pairs, sup, bwd, fwd, time=50)[::2]
 clip = core.deblends.DeblendS(clip, interp=interp, fpsnum=24000, fpsden=1001)
 ```
+
+## Coming from sRestore
+
+The detection is that of srestore 2.7e, so `omode`, `mode` and `thresh` mean the same and a call can be taken over:
+
+| sRestore | DeblendS |
+|---|---|
+| `frate=23.976` | `fpsnum=24000, fpsden=1001`: the rate as a fraction |
+| no `frate` | the next common rate below that of the clip, where sRestore assumes 25 from 59.94 and 23.976 from 50: better give the rate |
+| `omode=6`, `omode="pp3"` | `omode="6"`, `omode="pp3"`: always a string |
+| `mode`, `thresh`, `dclip` | unchanged |
+| `speed`, `blocks` | gone. The detection works like sRestore without `speed`; the size of the detection pictures is `bsize` |
+| `cache` | gone. Frames can be requested in any order |
+| a denoised `dclip` | `denoise=1` for RemoveGrain, any other spatial denoiser still as `dclip` |
+
+New are `interp`, `statsfile` and `show`. The frames are not always the ones `Srestore.avsi` picks: single decisions
+differ.
 
 ## Building
 
