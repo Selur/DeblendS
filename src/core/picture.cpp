@@ -132,7 +132,7 @@ void rebuildPlanes(int variant, const Picture& f, const PlaneIn (&previous)[3], 
   const int w = f.width, h = f.height;
   const int widths[3] = {w, w >> f.subW, w >> f.subW}, heights[3] = {h, h >> f.subH, h >> f.subH};
   if (variant == 0) {
-    for (int p = 0; p < 3; ++p) {
+    for (int p = 0; p < f.planes; ++p) {
       for (int y = 0; y < heights[p]; ++y) {
         k.around(row<T>(previous[p], y), row<T>(current[p], y), row<T>(next[p], y), row<T>(next2[p], y), row<T>(out[p], y), peak, widths[p]);
       }
@@ -141,7 +141,7 @@ void rebuildPlanes(int variant, const Picture& f, const PlaneIn (&previous)[3], 
   }
 
   std::vector<Buffer<T>> first, second;  // the frame without the previous one, the next frame without the one after it
-  for (int p = 0; p < 3; ++p) {
+  for (int p = 0; p < f.planes; ++p) {
     first.emplace_back(widths[p], heights[p]);
     second.emplace_back(widths[p], heights[p]);
     for (int y = 0; y < heights[p]; ++y) {
@@ -172,6 +172,7 @@ void rebuildPlanes(int variant, const Picture& f, const PlaneIn (&previous)[3], 
     for (int y = 0; y < heights[p]; ++y) k.masked(first[p].line(y), second[p].line(y), m.line(y), row<T>(target, y), f.bits, widths[p]);
   };
   combine(0, smooth, out[0]);
+  if (f.planes == 1) return;
   if (variant == 1) {
     Buffer<T> even(widths[1], heights[1]);
     std::fill_n(even.line(0), static_cast<size_t>(widths[1]) * static_cast<size_t>(heights[1]), static_cast<T>(half));

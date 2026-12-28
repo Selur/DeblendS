@@ -1,5 +1,5 @@
 @echo off
-rem Local MSVC build (x64) in build\: DeblendS.dll for AviSynth+ and VapourSynth, core_test.dll for test\test_core.py, kernels_test.exe
+rem Local MSVC build (x64) in build\: DeblendS.dll for AviSynth+ and VapourSynth, core_test.dll for test\test_core.py, kernels_test.exe, path_test.exe
 setlocal
 call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 cd /d "%~dp0"
@@ -16,3 +16,4 @@ lib /NOLOGO /OUT:build\core.lib build\cadence.obj build\decision.obj build\detec
 cl %FLAGS% /LD test\core_api.cpp build\core.lib /Febuild\core_test.dll /link /NOLOGO || exit /b 1
 cl %FLAGS% /LD src\avs_plugin.cpp src\vs_plugin.cpp src\statsfile.cpp build\core.lib /Febuild\DeblendS.dll /link /NOLOGO || exit /b 1
 cl %FLAGS% test\kernels_test.cpp build\core.lib /Febuild\kernels_test.exe /link /NOLOGO || exit /b 1
+cl %FLAGS% test\path_test.cpp build\statsfile.obj /Febuild\path_test.exe /link /NOLOGO || exit /b 1

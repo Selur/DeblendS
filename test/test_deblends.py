@@ -23,7 +23,7 @@ FRAMES = 120
 def results():
     base = ref.synthetic(FRAMES)
     out = {}
-    for name in ('YUV420P8', 'YUV420P10', 'YUV422P16', 'YUV444P8', 'YUV444PS'):
+    for name in ('YUV420P8', 'YUV420P10', 'YUV422P16', 'YUV444P8', 'YUV444PS', 'GRAY8', 'GRAY16'):
         clip = base.resize.Bicubic(format=getattr(vs, name))
         for omode in ref.OMODES:
             if name == 'YUV444PS' and str(omode).startswith('pp'):
@@ -37,7 +37,7 @@ def results():
                     p = f.props
                     decisions.append(f"{p['DeblendTarget']}{'m' * p['DeblendUseMec']}{'b' * p['DeblendIsBlend']}{'r' * p['DeblendUsePP']}")
                     if name != 'YUV444PS':
-                        for plane in range(3):
+                        for plane in range(f.format.num_planes):
                             pictures.update(ref.numpy.asarray(f[plane]).tobytes())
                 out[f'{name} {omode} {extra}'] = [' '.join(decisions), pictures.hexdigest()]
     return out
@@ -80,6 +80,15 @@ def main():
         path = os.path.join(folder, 'statistics.bin')
         checks['statistics file while scanning'] = ref.digest(make(statsfile=path)) == straight and os.path.exists(path)
         checks['statistics file read'] = ref.digest(make(statsfile=path)) == straight
+    # Gray gives the luma of YUV, as long as the chroma takes no part in the detection
+    luma = True
+    for omode in ('6', '5', 'pp3'):
+        colour = core.deblends.DeblendS(clip.resize.Bicubic(format=vs.YUV444P8), omode=omode, fpsnum=24000, fpsden=1001).std.ShufflePlanes(0, vs.GRAY)
+        gray = core.deblends.DeblendS(clip.resize.Bicubic(format=vs.GRAY8), omode=omode, fpsnum=24000, fpsden=1001)
+        luma = luma and len(colour) == len(gray) and all(ref.numpy.array_equal(ref.numpy.asarray(a[0]), ref.numpy.asarray(b[0])) for a, b in zip(colour.frames(close=True), gray.frames(close=True)))
+    checks['gray equals luma'] = luma
+    with make(show=1).get_frame(20) as f:
+        checks['statistics in the properties'] = {'DeblendBlendMin', 'DeblendBlendMax', 'DeblendDiffMax', 'DeblendMotion'} <= set(f.props)
     nowhere = os.path.join(tempfile.gettempdir(), 'deblends-no-such-folder', 'statistics.bin')
     for name, kw in (('error', dict(omode='7')), ('error: dclip length', dict(dclip=clip[:-1])), ('error: statistics file path', dict(statsfile=nowhere))):
         try:

@@ -43,7 +43,7 @@ def avs_frames(tool, script, text):
     if header.startswith('YUV4MPEG2'):
         width, height, rate = int(re.search(r' W(\d+)', header)[1]), int(re.search(r' H(\d+)', header)[1]), re.search(r' F(\d+:\d+)', header)[1]
         chroma = re.search(r' C(\S+)', header)[1]
-        size = width * height * {'420': 3, '422': 4, '444': 6}[chroma[:3]] // 2 * (2 if re.search(r'p1[0-6]', chroma) else 1)
+        size = width * height * {'420': 3, '422': 4, '444': 6, 'mon': 2}[chroma[:3]] // 2 * (2 if re.search(r'(p|mono)1[0-6]', chroma) else 1)
         while p.stdout.readline():
             data = p.stdout.read(size)
             if len(data) < size:
@@ -56,7 +56,7 @@ def avs_frames(tool, script, text):
 
 
 def vs_frames(clip):
-    return [hashlib.md5(b''.join(numpy.asarray(f[p]).tobytes() for p in range(3))).hexdigest() for f in clip.frames(close=True)]
+    return [hashlib.md5(b''.join(numpy.asarray(f[p]).tobytes() for p in range(f.format.num_planes))).hexdigest() for f in clip.frames(close=True)]
 
 
 CASES = [dict(omode=o, mode=m) for o in ('1', '2', '3', '4', '5', '6', 'pp0', 'pp1', 'pp2', 'pp3') for m in (2, -4)]

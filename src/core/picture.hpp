@@ -37,8 +37,9 @@ struct Picture {
   int bits;  // 8..16
   int subW;  // log2 of the chroma subsampling, 0..2
   int subH;
+  int planes = 3;  // 1 = Gray
 };
-// Rebuilds a blended frame from itself and its neighbours; variant 0..3 = pp0..pp3. YUV integer only.
+// Rebuilds a blended frame from itself and its neighbours; variant 0..3 = pp0..pp3. Integer only.
 void rebuild(int variant, const Picture& format, const PlaneIn (&previous)[3], const PlaneIn (&current)[3],
              const PlaneIn (&next)[3], const PlaneIn (&next2)[3], const PlaneOut (&out)[3], const Kernels& k);
 

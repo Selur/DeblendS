@@ -14,6 +14,8 @@ constexpr int kMinFrames = 5;
 constexpr int kFinish = 32;  // statistics the last frame of the output adds at most to complete the file
 constexpr int kProbes = 5;  // frames measured again before a statistics file is used
 
+constexpr char kClipError[] = "clip must be YUV or Gray with a constant format, 8 to 16 bit integer or 32 bit float";
+constexpr char kDclipError[] = "dclip must be YUV or Gray with a constant format, 8 to 16 bit integer or 32 bit float";
 constexpr char kOmodeError[] = "omode must be \"1\" to \"6\" or \"pp0\" to \"pp3\"";
 constexpr char kModeError[] = "mode must be between -4 and 4";
 constexpr char kBsizeError[] = "bsize must be between 8 and 256";

@@ -13,7 +13,7 @@ and macOS arm64 (11 or newer). On x86 the plugin runs on any 64 bit processor an
 
 | File | For | How |
 |---|---|---|
-| `DeblendS-<version>-<system>.zip` | AviSynth+, or VapourSynth installed by hand | copy `DeblendS.dll` (`libDeblendS.so`, `libDeblendS.dylib`) into the plugin folder that is loaded automatically, or load it with `LoadPlugin` |
+| `DeblendS-<version>-<system>.zip` | AviSynth+ (tested on Windows only), or VapourSynth installed by hand | copy `DeblendS.dll` (`libDeblendS.so`, `libDeblendS.dylib`) into the plugin folder that is loaded automatically, or load it with `LoadPlugin` |
 | `vapoursynth_deblends-<version>-...whl` | VapourSynth from PyPI | `pip install <file>`: the plugin goes into `vapoursynth/plugins` of the Python package and is loaded automatically |
 
 ```python
@@ -35,11 +35,11 @@ DeblendS(fpsnum=24000, fpsden=1001)                             # AviSynth+
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `clip` | required | YUV, 8 to 16 bit integer or 32 bit float (`pp0` to `pp3`: integer only), progressive, at least 5 frames |
+| `clip` | required | YUV or Gray, 8 to 16 bit integer or 32 bit float (`pp0` to `pp3`: integer only), progressive, at least 5 frames |
 | `dclip` | `clip` | clip that is only used for the detection, for example a denoised version; use spatial denoisers only, temporal ones remove what the detection looks for. As many frames as `clip`, any size |
 | `interp` | none | clip whose frame n lies half way between the frames n-1 and n+1 of `clip`; shown in place of blends that would otherwise remain |
 | `omode` | `"6"` | `"6"`: follow the cadence and reduce the rate to `fpsnum`/`fpsden`. The others keep the rate and replace a blend: `"1"` by the previous frame, `"2"` by the next, `"3"` by the more similar one, `"4"` by the clearer one, `"5"` also handles double blends. `"pp0"` to `"pp3"` rebuild blends from the frames around them, without a mask, by a difference mask, by a blend mask and by both |
-| `mode` | 2 | 0, 1: choose frames only; 2: also use duplicates; 3: also merge near duplicates; 4: both. Negative: chroma takes part in the detection |
+| `mode` | 2 | 0, 1: choose frames only; 2: also use duplicates; 3: also merge near duplicates; 4: both. Negative: chroma takes part in the detection, where the detection clip has any |
 | `thresh` | 16.0 | detection threshold, lower is more sensitive |
 | `bsize` | 32 | size of the detection pictures, 8 to 256. A calibration value: larger is not more sensitive |
 | `fpsnum`, `fpsden` | next common rate below that of the clip, 1 | target rate for `omode="6"`. `fpsden` counts only together with `fpsnum`. A rate above that of the clip or below a fifth of it leaves the clip as it is |
@@ -57,7 +57,8 @@ starts at the first frame. A statistics file avoids the measuring altogether.
 AviSynth+: `DeblendS` can be used with `Prefetch` (`MT_NICE_FILTER`).
 
 Frame properties: `DeblendTarget` (source frame), `DeblendUseMec` (mean of it and the next one), `DeblendIsBlend` (the
-shown frame is a blend), `DeblendUsePP` (rebuilt), `DeblendThr`.
+shown frame is a blend), `DeblendUsePP` (rebuilt), `DeblendThr`, and the measurements of the frame the decision is made
+for: `DeblendBlendMin`, `DeblendBlendMax`, `DeblendDiffMax`, `DeblendMotion` (see [Tuning](#tuning)).
 
 ## Tuning
 
@@ -72,8 +73,12 @@ shown frame is a blend), `DeblendUsePP` (rebuilt), `DeblendThr`.
 | `mec` | the mean of the target and the frame after it is shown |
 | `pp` | the frame was rebuilt |
 | `thr` | the threshold in use |
+| `min`, `max` | the blend measurement, around 128: the further `min` lies below it, the more the frame looks like a blend; the further `max` lies above it, the more it looks like a clear frame |
+| `diff` | the difference to the next frame; movement below `thr` counts as standing still |
+| `motion` | the mean movement over two frames; only measured for `omode="6"` or with a statistics file |
 
-- **`thresh`**: lower it for animation. Part of the detection is an average over the whole picture. In a drawing most of
+- **`thresh`**: step through blends that were missed with `show` and compare `diff` with `thr`: where `diff` stays below
+  `thr` although the blend is plain to see, `thresh` is too high. Lower it for animation. Part of the detection is an average over the whole picture. In a drawing most of
   the picture stands still, which pulls that average down, so that blends are missed although they are easy to see. Live
   action with movement in the whole picture does not have this problem. Too low a value takes almost everything for a blend.
 - **`bsize`**: leave it at 32 unless that gives a bad result. It shifts the balance between the measurements, it does not
@@ -97,6 +102,17 @@ interp = core.mv.FlowInter(pairs, sup, bwd, fwd, time=50)[::2]
 clip = core.deblends.DeblendS(clip, interp=interp, fpsnum=24000, fpsden=1001)
 ```
 
+The same in AviSynth+ with MVTools2:
+
+```
+pairs = Interleave(clip.DuplicateFrame(0).Trim(0, clip.FrameCount-1), clip.DuplicateFrame(clip.FrameCount-1).Trim(1, 0))
+sup = pairs.MSuper(pel=2, hpad=16, vpad=16)
+bwd = sup.MAnalyse(isb=true, blksize=16, overlap=8)
+fwd = sup.MAnalyse(isb=false, blksize=16, overlap=8)
+interp = pairs.MFlowInter(sup, bwd, fwd, time=50).SelectEven()
+DeblendS(clip, interp=interp, fpsnum=24000, fpsden=1001)
+```
+
 ## Coming from sRestore
 
 The detection is that of srestore 2.7e, so `omode`, `mode` and `thresh` mean the same and a call can be taken over:
@@ -111,7 +127,7 @@ The detection is that of srestore 2.7e, so `omode`, `mode` and `thresh` mean the
 | `cache` | gone. Frames can be requested in any order |
 | a denoised `dclip` | `denoise=1` for RemoveGrain, any other spatial denoiser still as `dclip` |
 
-New are `interp`, `statsfile` and `show`. The frames are not always the ones `Srestore.avsi` picks: single decisions
+New are `interp`, `statsfile`, `show` and Gray input. The frames are not always the ones `Srestore.avsi` picks: single decisions
 differ.
 
 ## Building

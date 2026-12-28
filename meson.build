@@ -1,7 +1,7 @@
 project('DeblendS', 'cpp',
   default_options : ['buildtype=release', 'b_ndebug=if-release', 'cpp_std=c++17'],
   meson_version : '>=0.64.0',
-  version : '1.1.1'
+  version : '1.2.0'
 )
 
 # Vendored AviSynth+ (3.7.5) and VapourSynth (API 4) headers.
@@ -86,6 +86,12 @@ shared_library('core_test', ['test/core_api.cpp'],
   gnu_symbol_visibility : 'hidden',
   build_by_default : false
 )
+
+# The path of the statistics file in both encodings (Windows).
+test('path', executable('path_test', ['test/path_test.cpp', 'src/statsfile.cpp'],
+  include_directories : incs,
+  build_by_default : false
+))
 
 # Every instruction set against plain C++: meson test -C build
 test('kernels', executable('kernels_test', ['test/kernels_test.cpp'],

@@ -95,7 +95,8 @@ const VSFrame* VS_CC smallGetFrame(int n, int reason, void* data, void**, VSFram
   api->queryVideoFormat(&gray, cfGray, stInteger, 8, 0, 0, core);
   // one row, so that the picture has no padding
   VSFrame* out = api->newVideoFrame(&gray, det.width() * det.height(), 1, nullptr, core);
-  const PlaneIn planes[3] = {readPlane(src, 0, api), readPlane(src, 1, api), readPlane(src, 2, api)};
+  PlaneIn planes[3] = {};
+  for (int p = 0; p < api->getVideoFrameFormat(src)->numPlanes; ++p) planes[p] = readPlane(src, p, api);
   det.shrink(planes, fullRange(src, api), api->getWritePtr(out, 0), *d->kernels);
   api->freeFrame(src);
   return out;
@@ -182,6 +183,7 @@ struct Deblend {
   Picture picture{};
   int variant = -1;  // pp0..pp3
   int frames = 0;    // of the input
+  bool motion = false;  // the motion metric is measured
   double thresh = 0;
   Decimation decimation;
   const Kernels* kernels = nullptr;
@@ -293,15 +295,15 @@ VSFrame* render(const Choice& c, const Deblend* d, VSFrameContext* ctx, VSCore* 
   const VSVideoFormat& f = d->vi.format;
   VSFrame* out = api->newVideoFrame(&f, d->vi.width, d->vi.height, in[-offset], core);
   if (c.rebuild) {
-    PlaneIn planes[4][3];
-    PlaneOut target[3];
-    for (int p = 0; p < 3; ++p) {
+    PlaneIn planes[4][3] = {};
+    PlaneOut target[3] = {};
+    for (int p = 0; p < d->picture.planes; ++p) {
       for (int i = 0; i < 4; ++i) planes[i][p] = readPlane(in[i], p, api);
       target[p] = writePlane(out, p, api);
     }
     rebuild(d->variant, d->picture, planes[0], planes[1], planes[2], planes[3], target, *d->kernels);
   } else {
-    for (int p = 0; p < 3; ++p) {
+    for (int p = 0; p < d->picture.planes; ++p) {
       merge(readPlane(in[0], p, api), readPlane(in[1], p, api), writePlane(out, p, api), api->getFrameWidth(out, p),
             api->getFrameHeight(out, p), bitsOf(f), *d->kernels);
     }
@@ -330,10 +332,16 @@ const VSFrame* VS_CC deblendGetFrame(int n, int reason, void* data, void** frame
   }
 
   const Choice c = kept(frameData);
+  FrameStats measured;
+  {
+    const std::lock_guard<std::mutex> lock(d->mutex);
+    measured = d->timeline->stats()[static_cast<size_t>(source)];
+  }
   VSFrame* out = render(c, d, ctx, core, api);
   if (!d->shownMode.empty()) {
-    const PlaneOut planes[3] = {writePlane(out, 0, api), writePlane(out, 1, api), writePlane(out, 2, api)};
-    drawText(planes, d->picture, describe(source, d->shownMode, c, d->thresh));
+    PlaneOut planes[3] = {};
+    for (int p = 0; p < d->picture.planes; ++p) planes[p] = writePlane(out, p, api);
+    drawText(planes, d->picture, describe(source, d->shownMode, c, d->thresh, measured, d->motion));
   }
   VSMap* props = api->getFramePropertiesRW(out);
   api->mapSetInt(props, "DeblendTarget", c.target, maReplace);
@@ -341,6 +349,10 @@ const VSFrame* VS_CC deblendGetFrame(int n, int reason, void* data, void** frame
   api->mapSetInt(props, "DeblendIsBlend", c.blend, maReplace);
   api->mapSetInt(props, "DeblendUsePP", c.rebuild, maReplace);
   api->mapSetFloat(props, "DeblendThr", d->thresh, maReplace);
+  api->mapSetInt(props, "DeblendBlendMin", measured.blendMin, maReplace);
+  api->mapSetInt(props, "DeblendBlendMax", measured.blendMax, maReplace);
+  api->mapSetInt(props, "DeblendDiffMax", measured.diffMax, maReplace);
+  if (d->motion) api->mapSetFloat(props, "DeblendMotion", measured.motion, maReplace);
   if (d->decimation.frames != d->frames) {
     api->mapSetInt(props, "_DurationNum", d->vi.fpsDen, maReplace);
     api->mapSetInt(props, "_DurationDen", d->vi.fpsNum, maReplace);
@@ -392,7 +404,7 @@ int64_t inRange(int64_t value, int64_t low, int64_t high, const char* message) {
 
 bool isYuv(const VSVideoInfo& vi) {
   const VSVideoFormat& f = vi.format;
-  return vsh::isConstantVideoFormat(&vi) && f.colorFamily == cfYUV &&
+  return vsh::isConstantVideoFormat(&vi) && (f.colorFamily == cfYUV || f.colorFamily == cfGray) &&
          (f.sampleType == stInteger ? f.bitsPerSample <= 16 : f.bitsPerSample == 32);
 }
 
@@ -418,11 +430,11 @@ void create(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* api) {
   d->interp = arg.node("interp");
   d->vi = d->clip.info();
   d->frames = d->vi.numFrames;
-  need(isYuv(d->vi), "clip must be YUV with a constant format, 8 to 16 bit integer or 32 bit float");
+  need(isYuv(d->vi), kClipError);
   need(d->frames >= kMinFrames, "clip must have at least 5 frames");
   Node dclip = arg.node("dclip");
   if (!dclip) dclip = d->clip.share();
-  need(isYuv(dclip.info()), "dclip must be YUV with a constant format, 8 to 16 bit integer or 32 bit float");
+  need(isYuv(dclip.info()), kDclipError);
   need(dclip.info().numFrames == d->frames, kDclipLengthError);
   if (d->interp) {
     need(vsh::isSameVideoInfo(&d->interp.info(), &d->vi), kInterpError);
@@ -455,12 +467,14 @@ void create(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* api) {
     need(d->vi.numFrames > 0, "clip is too short for this frame rate");
   }
   d->thresh = std::fabs(s.thresh) + 0.01;
-  d->picture = {d->vi.width, d->vi.height, bitsOf(d->vi.format), d->vi.format.subSamplingW, d->vi.format.subSamplingH};
+  d->picture = {d->vi.width, d->vi.height, bitsOf(d->vi.format), d->vi.format.subSamplingW, d->vi.format.subSamplingH, d->vi.format.numPlanes};
 
   d->statsPath = arg.text("statsfile", "");
   // a file serves every omode without pp, so it needs the motion metric in any case
   const bool motion = !s.pp && (s.omode == 6 || !d->statsPath.empty());
+  d->motion = motion;
   const VSVideoInfo& measured = dclip.info();
+  const bool chroma = s.mode < 0 && measured.format.numPlanes == 3;  // Gray has none
   DetectionSettings ds;
   ds.width = measured.width;
   ds.height = measured.height;
@@ -469,7 +483,7 @@ void create(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* api) {
   ds.subH = measured.format.subSamplingH;
   ds.frames = measured.numFrames;
   ds.bsize = bsize;
-  ds.chroma = s.mode < 0;
+  ds.chroma = chroma;
   ds.pp = s.pp;
   ds.motion = motion;
   ds.denoise = denoise;
@@ -478,7 +492,7 @@ void create(const VSMap* in, VSMap* out, VSCore* core, const VSAPI* api) {
   if (!d->statsPath.empty()) {
     const VSVideoInfo& v = dclip.info();
     d->statsKey = {d->frames, v.width, v.height, static_cast<int32_t>(api->queryVideoFormatID(v.format.colorFamily, v.format.sampleType,
-                   v.format.bitsPerSample, v.format.subSamplingW, v.format.subSamplingH, core)), bsize, s.mode < 0, s.pp, denoise};
+                   v.format.bitsPerSample, v.format.subSamplingW, v.format.subSamplingH, core)), bsize, chroma, s.pp, denoise};
     std::vector<FrameStats> saved;
     if (readStats(d->statsPath, d->statsKey, saved) && fits(d->stats, saved, motion, api)) {
       for (int k = 0; k < d->frames; ++k) d->timeline->store(k, saved[static_cast<size_t>(k)]);

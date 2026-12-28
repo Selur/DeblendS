@@ -29,6 +29,7 @@ constexpr Glyph kFont[] = {
     {')', {8, 4, 2, 2, 2, 4, 8}},        {'a', {0, 0, 14, 1, 15, 17, 15}},    {'b', {16, 16, 22, 25, 17, 17, 30}},
     {'c', {0, 0, 14, 16, 16, 17, 14}},   {'d', {1, 1, 13, 19, 17, 17, 15}},   {'e', {0, 0, 14, 17, 31, 16, 14}},
     {'f', {6, 9, 8, 28, 8, 8, 8}},       {'g', {0, 15, 17, 17, 15, 1, 14}},   {'h', {16, 16, 22, 25, 17, 17, 17}},
+    {'i', {4, 0, 12, 4, 4, 4, 14}},      {'x', {0, 0, 17, 10, 4, 10, 17}},
     {'l', {12, 4, 4, 4, 4, 4, 14}},      {'m', {0, 0, 26, 21, 21, 17, 17}},   {'n', {0, 0, 22, 25, 17, 17, 17}},
     {'o', {0, 0, 14, 17, 17, 17, 14}},   {'p', {0, 0, 30, 17, 30, 16, 16}},   {'r', {0, 0, 22, 25, 16, 16, 16}},
     {'s', {0, 0, 14, 16, 14, 1, 30}},    {'t', {8, 8, 28, 8, 8, 9, 6}},       {'y', {0, 0, 17, 17, 15, 1, 14}},
@@ -59,7 +60,7 @@ void draw(const PlaneOut (&planes)[3], const Picture& f, const std::vector<std::
   const int height = std::min(((static_cast<int>(lines.size()) * kCellHeight + 4) * scale + 3) & ~3, (f.height - top) & ~3);
   if (width <= 0 || height <= 0) return;
   fill(planes[0], left, top, width, height, black);
-  for (int p = 1; p < 3; ++p) fill(planes[p], left >> f.subW, top >> f.subH, width >> f.subW, height >> f.subH, neutral);
+  for (int p = 1; p < f.planes; ++p) fill(planes[p], left >> f.subW, top >> f.subH, width >> f.subW, height >> f.subH, neutral);
 
   for (size_t i = 0; i < lines.size(); ++i) {
     for (size_t k = 0; k < lines[i].size(); ++k) {
@@ -79,13 +80,20 @@ void draw(const PlaneOut (&planes)[3], const Picture& f, const std::vector<std::
 
 }  // namespace
 
-std::vector<std::string> describe(int n, const std::string& omode, const Choice& c, double thresh) {
+std::vector<std::string> describe(int n, const std::string& omode, const Choice& c, double thresh, const FrameStats& stats, bool motion) {
   const auto yes = [](bool b) { return std::string(b ? "yes" : "no"); };
-  char target[64], thr[32];
+  char target[64], thr[32], moved[32];
   std::snprintf(target, sizeof(target), "target: %d (offset %+d)", c.target, c.target - n);
   std::snprintf(thr, sizeof(thr), "thr:    %.2f", thresh);
-  return {"frame:  " + std::to_string(n), "omode:  " + omode,          target, "blend:  " + yes(c.blend),
-          "mec:    " + yes(c.merge),      "pp:     " + yes(c.rebuild), thr};
+  std::vector<std::string> lines = {"frame:  " + std::to_string(n), "omode:  " + omode,          target, "blend:  " + yes(c.blend),
+                                    "mec:    " + yes(c.merge),      "pp:     " + yes(c.rebuild), thr,
+                                    "min:    " + std::to_string(stats.blendMin), "max:    " + std::to_string(stats.blendMax),
+                                    "diff:   " + std::to_string(stats.diffMax)};
+  if (motion) {
+    std::snprintf(moved, sizeof(moved), "motion: %.2f", stats.motion);
+    lines.push_back(moved);
+  }
+  return lines;
 }
 
 void drawText(const PlaneOut (&planes)[3], const Picture& format, const std::vector<std::string>& lines) {

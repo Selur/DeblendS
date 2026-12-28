@@ -137,7 +137,11 @@ def test_file(ref, name, clip):
             f.truncate(os.path.getsize(path) // 2)
         report('file: damaged one ignored', ref.digest(make()) != plain['6'])
         path = os.path.join(folder, 'missing', 'x.bin')
-        report('file: folder missing', ref.digest(make()) != plain['6'])
+        try:
+            make()
+            report('file: folder missing is an error', True)
+        except vs.Error as e:
+            report('file: folder missing is an error', 'cannot write the statistics file' not in str(e))
 
 
 def test_errors(ref, clip):
@@ -149,7 +153,7 @@ def test_errors(ref, clip):
             return str(e)
         return ''
     cases = {'omode': dict(omode='7'), 'omode pp': dict(omode='pp4'), 'mode': dict(mode=5), 'bsize': dict(bsize=4), 'denoise': dict(denoise=2),
-             'fpsden': dict(fpsnum=24, fpsden=0), 'gray': dict(source=clip.std.ShufflePlanes(0, vs.GRAY)), 'short': dict(source=clip[:4]),
+             'fpsden': dict(fpsnum=24, fpsden=0), 'rgb': dict(source=clip.resize.Bicubic(format=vs.RGB24, matrix_in=1)), 'short': dict(source=clip[:4]),
              'float pp': dict(source=clip.resize.Point(format=vs.YUV420PS), omode='pp1'), 'interp size': dict(interp=clip.std.Crop(left=2)),
              'half float': dict(source=clip.resize.Point(format=vs.YUV420PH))}
     for name, kw in cases.items():

@@ -27,7 +27,8 @@ documentation is `README.md`.
   `positions()`, 14 bit weights with the rounding error carried on, 16 bit between the passes, the cheaper pass order
   (`acrossFirst()`), chroma left aligned, cubic (0, 1/2) for other subsamplings, conversion to 8 bit half to even.
 - `overlay.*`: the text of `show`, drawn by the core so that both hosts show the same; the font has only the characters
-  `describe()` uses.
+  `describe()` uses. It ends with the statistics of the frame, which both hosts also set as frame properties.
+- Gray: `Picture::planes` is 1, the hosts hand over only that plane, and chroma never takes part in the detection.
 - `kernels*`, `ops_sse.hpp`, `cpu.cpp`: row loops over the operations `V` of an instruction set (C++, SSE2, SSE4.1, AVX,
   AVX2, AVX-512, NEON), one table per set, chosen at runtime (`opt`). The files are compiled with the flags of their set:
   nothing from the standard library in `kernels_impl.hpp`, or a shared inline function ends up in the program in its
@@ -64,10 +65,13 @@ documentation is `README.md`.
   static library `core`). Always `/fp:precise`, elsewhere `-ffp-contract=off`.
 - Meson for all systems; `pyproject.toml` builds the wheel. `.github/workflows/build.yml` builds and tests Windows x64,
   Linux x86_64 and macOS arm64 and publishes a release for `v*` tags. The version is in `meson.build` and
-  `src/version.hpp`; never raise it or tag on your own initiative.
+  `src/version.hpp`; never raise it or tag on your own initiative. A release needs its section in `CHANGELOG.md`: CI
+  checks it and takes the release notes from there. The run of a tag cancels a run of the same commit that is still
+  going; commits that only change `*.md` start none.
 - `test/test_deblends.py`: self-contained, for CI: decisions and pictures of a generated clip against
   `test/expected.json`, the same on every system. Record again (`--record`) only after the other tests have passed.
 - `test/kernels_test.cpp`: every row kernel of every instruction set against C++ (`meson test`, `build\kernels_test.exe`).
+- `test/path_test.cpp`: the path of the statistics file as UTF-8 and in a code page (`widePath()`, Windows).
 - `test/compare_hosts.py` (Windows): AviSynth+ through `avs2yuv64` against VapourSynth, frames and statistics files.
 - `test/reference.py`: records or checks the results of the script on real clips and a synthetic one.
 - `test/test_core.py --only jumps` needs neither the script nor VapourSynth and runs in CI.

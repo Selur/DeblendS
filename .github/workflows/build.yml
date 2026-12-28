@@ -4,8 +4,15 @@ on:
   push:
     branches: [master, main]
     tags: ['v*']
+    # not evaluated for tags: a release always builds
+    paths-ignore: ['**.md']
   pull_request:
   workflow_dispatch:
+
+# The run of a release tag replaces a run of the same commit that is still going.
+concurrency:
+  group: build-${{ github.sha }}
+  cancel-in-progress: ${{ github.ref_type == 'tag' }}
 
 jobs:
   build:
@@ -21,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # meson.build, src/version.hpp and the tag of a release name the same version.
+      # meson.build, src/version.hpp, CHANGELOG.md and the tag of a release name the same version.
       - name: Check the version
         shell: bash
         run: |
@@ -33,9 +40,11 @@ jobs:
           [ -n "$version" ] || exit 1
           [ "$version" = "$header" ] || exit 1
           [ "${version%.*}" = "$major.$minor" ] || exit 1
+          tr -d '\r' < CHANGELOG.md | grep -qx "## $version" || exit 1
           [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" = "v$version" ] || exit 1
 
-      # Every instruction set the runner has against plain C++; decisions after jumps against a run from the first frame.
+      # Every instruction set the runner has against plain C++, the path of the statistics file; decisions after jumps
+      # against a run from the first frame.
       - name: Test the kernels and the jumps
         shell: bash
         run: |
@@ -110,6 +119,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+      - name: Release notes from the changelog
+        run: |
+          tr -d '\r' < CHANGELOG.md | awk -v title="## ${GITHUB_REF_NAME#v}" '$0 == title {on = 1; next} /^## / {on = 0} on' > notes.md
+          test -s notes.md
+          cat notes.md
       - uses: actions/download-artifact@v8
         with:
           pattern: build-*
@@ -117,6 +132,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v3
         with:
+          body_path: notes.md
           files: |
             dist/**/*.whl
             dist/**/*.zip

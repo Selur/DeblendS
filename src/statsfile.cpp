@@ -25,20 +25,12 @@ struct Record {
 };
 static_assert(sizeof(Record) == 12);
 
-// UTF-8 as VapourSynth gives it; a script of AviSynth+ in the code page of the system gives that instead.
 std::filesystem::path toPath(const std::string& path) {
 #if defined(_WIN32)
-  for (const unsigned page : {static_cast<unsigned>(CP_UTF8), static_cast<unsigned>(CP_ACP)}) {
-    const int length = static_cast<int>(path.size());
-    const int size = MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, path.data(), length, nullptr, 0);
-    if (size <= 0) continue;
-    std::wstring wide(static_cast<size_t>(size), L'\0');
-    MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, path.data(), length, wide.data(), size);
-    return std::filesystem::path(wide);
-  }
-  if (!path.empty()) throw std::runtime_error("statsfile is neither UTF-8 nor in the code page of the system");
-#endif
+  return std::filesystem::path(widePath(path, CP_ACP));
+#else
   return std::filesystem::path(path);
+#endif
 }
 
 std::filesystem::path temporaryFor(const std::filesystem::path& target) {
@@ -48,6 +40,21 @@ std::filesystem::path temporaryFor(const std::filesystem::path& target) {
 }
 
 }  // namespace
+
+#if defined(_WIN32)
+std::wstring widePath(const std::string& path, unsigned codePage) {
+  if (path.empty()) return {};
+  for (const unsigned page : {static_cast<unsigned>(CP_UTF8), codePage}) {
+    const int length = static_cast<int>(path.size());
+    const int size = MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, path.data(), length, nullptr, 0);
+    if (size <= 0) continue;
+    std::wstring wide(static_cast<size_t>(size), L'\0');
+    MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, path.data(), length, wide.data(), size);
+    return wide;
+  }
+  throw std::runtime_error("statsfile is neither UTF-8 nor in the code page of the system");
+}
+#endif
 
 bool canWriteStats(const std::string& path) {
   const auto temporary = temporaryFor(toPath(path));

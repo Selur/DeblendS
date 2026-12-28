@@ -36,17 +36,18 @@ PlaneOut writePlane(PVideoFrame& f, int p) { return {f->GetWritePtr(kPlanes[p]),
 
 bool isYuv(const VideoInfo& vi) {
   const int bits = vi.BitsPerComponent();
-  return vi.HasVideo() && vi.IsPlanar() && vi.IsYUV() && !vi.IsY() && !vi.IsYUVA() && ((bits >= 8 && bits <= 16) || bits == 32);
+  return vi.HasVideo() && vi.IsPlanar() && (vi.IsYUV() || vi.IsY()) && !vi.IsYUVA() && ((bits >= 8 && bits <= 16) || bits == 32);
 }
 
-int subW(const VideoInfo& vi) { return vi.GetPlaneWidthSubsampling(PLANAR_U); }
-int subH(const VideoInfo& vi) { return vi.GetPlaneHeightSubsampling(PLANAR_U); }
+int planesOf(const VideoInfo& vi) { return vi.IsY() ? 1 : 3; }
+int subW(const VideoInfo& vi) { return vi.IsY() ? 0 : vi.GetPlaneWidthSubsampling(PLANAR_U); }
+int subH(const VideoInfo& vi) { return vi.IsY() ? 0 : vi.GetPlaneHeightSubsampling(PLANAR_U); }
 
 // The number VapourSynth gives this format, so that both hosts can use the same statistics file.
 int32_t formatKey(const VideoInfo& vi) {
-  constexpr int32_t kYuv = 3;
+  const int32_t family = vi.IsY() ? 1 : 3;  // Gray, YUV
   const int bits = vi.BitsPerComponent();
-  return kYuv << 28 | (bits == 32 ? 1 : 0) << 24 | bits << 16 | subW(vi) << 8 | subH(vi);
+  return family << 28 | (bits == 32 ? 1 : 0) << 24 | bits << 16 | subW(vi) << 8 | subH(vi);
 }
 
 bool fullRange(const PVideoFrame& f, IScriptEnvironment* env) {
@@ -61,7 +62,8 @@ bool fullRange(const PVideoFrame& f, IScriptEnvironment* env) {
 // Statistics of a clip, frame by frame.
 class Meter {
  public:
-  Meter(PClip clip, const DetectionSettings& settings, const Kernels& kernels) : clip_(clip), detection_(settings), kernels_(kernels) {}
+  Meter(PClip clip, const DetectionSettings& settings, const Kernels& kernels)
+      : clip_(clip), planes_(planesOf(clip->GetVideoInfo())), detection_(settings), kernels_(kernels) {}
 
   FrameStats measure(int n, IScriptEnvironment* env) {
     int first = 0, last = 0;
@@ -74,7 +76,8 @@ class Meter {
       if (found == small_.end()) {
         std::vector<uint8_t> picture(static_cast<size_t>(detection_.width()) * static_cast<size_t>(detection_.height()));
         const PVideoFrame f = clip_->GetFrame(k, env);
-        const PlaneIn planes[3] = {readPlane(f, 0), readPlane(f, 1), readPlane(f, 2)};
+        PlaneIn planes[3] = {};
+        for (int p = 0; p < planes_; ++p) planes[p] = readPlane(f, p);
         detection_.shrink(planes, fullRange(f, env), picture.data(), kernels_);
         found = small_.emplace(k, std::move(picture)).first;
       }
@@ -87,6 +90,7 @@ class Meter {
 
  private:
   PClip clip_;
+  int planes_;
   Detection detection_;
   const Kernels& kernels_;
   std::map<int, std::vector<uint8_t>> small_;
@@ -110,7 +114,7 @@ class DeblendS : public GenericVideoFilter {
         interp_(interp),
         setup_(setup),
         frames_(vi.num_frames),
-        picture_{vi.width, vi.height, vi.BitsPerComponent(), subW(vi), subH(vi)},
+        picture_{vi.width, vi.height, vi.BitsPerComponent(), subW(vi), subH(vi), planesOf(vi)},
         meter_(dclip, setup.detection, *setup.kernels),
         timeline_(setup.settings, vi.num_frames) {
     if (!setup_.statsPath.empty()) {
@@ -137,13 +141,16 @@ class DeblendS : public GenericVideoFilter {
   PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment* env) override {
     n = std::min(std::max(n, 0), vi.num_frames - 1);
     const int source = setup_.decimation.source(n);
-    const Choice c = choose(source, n == vi.num_frames - 1, env);
+    FrameStats measured;
+    const Choice c = choose(source, n == vi.num_frames - 1, measured, env);
     PVideoFrame out = render(c, env);
     const double thresh = std::fabs(setup_.settings.thresh) + 0.01;
+    const bool motion = setup_.detection.motion;
     if (!setup_.shownMode.empty()) {
       env->MakeWritable(&out);
-      const PlaneOut planes[3] = {writePlane(out, 0), writePlane(out, 1), writePlane(out, 2)};
-      drawText(planes, picture_, describe(source, setup_.shownMode, c, thresh));
+      PlaneOut planes[3] = {};
+      for (int p = 0; p < picture_.planes; ++p) planes[p] = writePlane(out, p);
+      drawText(planes, picture_, describe(source, setup_.shownMode, c, thresh, measured, motion));
     }
     AVSMap* props = env->getFramePropsRW(out);
     env->propSetInt(props, "DeblendTarget", c.target, PROPAPPENDMODE_REPLACE);
@@ -151,6 +158,10 @@ class DeblendS : public GenericVideoFilter {
     env->propSetInt(props, "DeblendIsBlend", c.blend, PROPAPPENDMODE_REPLACE);
     env->propSetInt(props, "DeblendUsePP", c.rebuild, PROPAPPENDMODE_REPLACE);
     env->propSetFloat(props, "DeblendThr", thresh, PROPAPPENDMODE_REPLACE);
+    env->propSetInt(props, "DeblendBlendMin", measured.blendMin, PROPAPPENDMODE_REPLACE);
+    env->propSetInt(props, "DeblendBlendMax", measured.blendMax, PROPAPPENDMODE_REPLACE);
+    env->propSetInt(props, "DeblendDiffMax", measured.diffMax, PROPAPPENDMODE_REPLACE);
+    if (motion) env->propSetFloat(props, "DeblendMotion", measured.motion, PROPAPPENDMODE_REPLACE);
     if (vi.num_frames != frames_) {
       env->propSetInt(props, "_DurationNum", vi.fps_denominator, PROPAPPENDMODE_REPLACE);
       env->propSetInt(props, "_DurationDen", vi.fps_numerator, PROPAPPENDMODE_REPLACE);
@@ -173,7 +184,7 @@ class DeblendS : public GenericVideoFilter {
   }
 
   // last: the last frame of the output, which may come before the end of the input that the statistics file needs
-  Choice choose(int n, bool last, IScriptEnvironment* env) {
+  Choice choose(int n, bool last, FrameStats& stats, IScriptEnvironment* env) {
     Choice c;
     const std::lock_guard<std::mutex> lock(mutex_);
     int first = 0, end = 0;
@@ -183,6 +194,7 @@ class DeblendS : public GenericVideoFilter {
       }
     };
     while (!timeline_.resolve(n, c, first, end)) measure();
+    stats = timeline_.stats()[static_cast<size_t>(n)];
     if (setup_.statsPath.empty()) return c;
     if (last && timeline_.missing() <= kFinish) {
       first = 0;
@@ -211,15 +223,15 @@ class DeblendS : public GenericVideoFilter {
     for (int i = 0; i < count; ++i) in[i] = child->GetFrame(inside(c.target + offset + i), env);
     PVideoFrame out = env->NewVideoFrameP(vi, &in[-offset]);
     if (c.rebuild) {
-      PlaneIn planes[4][3];
-      PlaneOut target[3];
-      for (int p = 0; p < 3; ++p) {
+      PlaneIn planes[4][3] = {};
+      PlaneOut target[3] = {};
+      for (int p = 0; p < picture_.planes; ++p) {
         for (int i = 0; i < 4; ++i) planes[i][p] = readPlane(in[i], p);
         target[p] = writePlane(out, p);
       }
       rebuild(setup_.variant, picture_, planes[0], planes[1], planes[2], planes[3], target, *setup_.kernels);
     } else {
-      for (int p = 0; p < 3; ++p) {
+      for (int p = 0; p < picture_.planes; ++p) {
         merge(readPlane(in[0], p), readPlane(in[1], p), writePlane(out, p), out->GetRowSize(kPlanes[p]) / vi.ComponentSize(),
               out->GetHeight(kPlanes[p]), vi.BitsPerComponent(), *setup_.kernels);
       }
@@ -255,10 +267,10 @@ AVSValue __cdecl create(AVSValue args, void*, IScriptEnvironment* env) {
   const PClip interp = args[kInterp].Defined() ? args[kInterp].AsClip() : PClip();
   const VideoInfo& vi = clip->GetVideoInfo();
   const VideoInfo& dvi = dclip->GetVideoInfo();
-  need(isYuv(vi), "clip must be planar YUV with 8 to 16 bit or 32 bit float", env);
+  need(isYuv(vi), "clip must be planar YUV or Y with 8 to 16 bit or 32 bit float", env);
   need(!vi.IsFieldBased() && !dvi.IsFieldBased(), "separated fields are not supported", env);
   need(vi.num_frames >= kMinFrames, "clip must have at least 5 frames", env);
-  need(isYuv(dvi), "dclip must be planar YUV with 8 to 16 bit or 32 bit float", env);
+  need(isYuv(dvi), "dclip must be planar YUV or Y with 8 to 16 bit or 32 bit float", env);
   need(dvi.num_frames == vi.num_frames, kDclipLengthError, env);
   if (interp) {
     const VideoInfo& ivi = interp->GetVideoInfo();
@@ -296,7 +308,7 @@ AVSValue __cdecl create(AVSValue args, void*, IScriptEnvironment* env) {
   d.subH = subH(dvi);
   d.frames = dvi.num_frames;
   d.bsize = bsize;
-  d.chroma = s.mode < 0;
+  d.chroma = s.mode < 0 && !dvi.IsY();  // Y has none
   d.pp = s.pp;
   d.motion = !s.pp && (s.omode == 6 || !setup.statsPath.empty());
   d.denoise = args[kDenoise].AsBool(false);
